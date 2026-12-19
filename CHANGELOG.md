@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased] — M1 verified
+## [Unreleased] — M2 locally validated; Windows CI pending
+
+- Added a procedural humanoid generator with tested 3k–6k triangle meshes, 1.65–1.95 m heights, five hairstyles, six skin tones, five kit patterns, shirt numbers 1–99, and two gloved goalkeeper variants.
+- Added a 128×64 procedural jersey atlas, a 22-bone bind skeleton, normalized sparse four-influence weights, and an 18-player `--viewer` lineup. Atlas colors are currently baked into jersey vertex colors; the weights are not yet used for runtime skinning.
+- Local strict Clippy, all 34 workspace unit tests, all-target check, optimized Linux release build and 90-minute deterministic simulation passed. The Windows workflow adds an optional `--viewer --screenshot` PNG probe; Windows CI and GPU viewer rendering remain pending. This is not a completed game release.
+
+### M1
 
 - Added a keyboard fly camera (`C` toggle; WASD move, Q/E rise or descend, arrows look, Shift faster) and a 2048² directional shadow map with 3×3 PCF in the window and screenshot render paths.
 - Expanded shadow-frustum coverage and added a regression test checking every generated stadium vertex. Windows CI run [50488414204](https://github.com/pes3idd-spec/procedural-football/actions/runs/50488414204) generated a valid screenshot PNG and built the native release package. This M1 work does not complete the full game.

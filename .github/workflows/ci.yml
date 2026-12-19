@@ -69,6 +69,28 @@ jobs:
             throw "Screenshot probe failed unexpectedly (exit code $exitCode)."
           }
 
+      - name: Probe procedural player viewer where a GPU adapter is available
+        shell: pwsh
+        run: |
+          $exe = Join-Path $PWD 'target/debug/football.exe'
+          $path = 'dist/player-viewer-smoke.png'
+          $output = & $exe --viewer --screenshot $path 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($exitCode -eq 0) {
+            $bytes = [System.IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -lt 8) { throw 'Viewer screenshot output is too short to be a PNG file.' }
+            $signature = [System.Convert]::ToHexString([byte[]]$bytes[0..7])
+            if ($signature -ne '89504E470D0A1A0A') {
+              throw 'Viewer screenshot output is not a valid PNG file.'
+            }
+            Write-Host 'PLAYER_VIEWER_PNG_OK'
+          } elseif (($output -join "`n") -match 'no compatible graphics|fallback/WARP adapter|failed to create a window') {
+            Write-Warning 'Viewer GPU probe skipped: this runner did not expose a compatible graphics adapter/window.'
+          } else {
+            throw "Viewer screenshot probe failed unexpectedly (exit code $exitCode)."
+          }
+
       - name: Build release executable
         run: cargo build --release --target x86_64-pc-windows-msvc --bin football
 

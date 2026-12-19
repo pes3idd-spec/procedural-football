@@ -18,6 +18,12 @@ This log records implementation choices and scope boundaries so the project can 
 
 The implementation prioritizes a buildable native loop, procedural pitch/stadium/player/ball geometry, deterministic 11-v-11 simulation, basic keyboard play, a batched HUD, basic synthesized effects and a full-match headless smoke test. M1 adds a 2048² directional depth map with 3×3 PCF and a keyboard fly camera. The orthographic light frustum uses ±130 m X/Y bounds and is regression-tested against every generated static-stadium vertex; out-of-map PCF taps are treated as lit. This reduces edge artifacts while covering the stands and pitch. Windows CI run [50488414204](https://github.com/pes3idd-spec/procedural-football/actions/runs/50488414204) generated a valid screenshot PNG, validating runtime pipeline creation; interactive performance on a user's GPU remains unmeasured. Full GPU skinning, complete animation state/clip coverage, advanced rules, detailed AI, menus, gamepad, multi-camera, replay, crowd reactions and the full settings/UI feature set remain cut or incomplete in `KNOWN_LIMITATIONS.md`.
 
+### M2 procedural player
+
+- Generate a 128×64 RGBA kit atlas in code for each appearance, but sample its colors into jersey mesh panels because the current renderer consumes vertex colors; this delivers visible numbers/patterns without claiming texture sampling is implemented.
+- Use a 22-bone bind skeleton and compute sparse four-slot weights from distance to bone segments with smooth falloff, normalize the active influences, and expose both with each generated model. The existing renderer does not yet deform vertices from those weights; runtime skinning remains future animation/render work.
+- Keep an 18-entry static `--viewer` catalog with five hairstyle showcases, six skin-tone showcases, five kit-pattern showcases and two goalkeeper variants, arranged six by three to fit the current viewer framing. A catalog is used instead of procedural randomization so the required options remain directly inspectable and testable.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging remains gated on a green Windows CI run. No v1.0 tag is appropriate until the acceptance criteria are met; the pipeline can publish a prerelease after the required M0 baseline is validated.
 
 ## Workflow choices

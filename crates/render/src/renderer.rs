@@ -34,6 +34,8 @@ pub struct PlayerFrame {
     pub goalkeeper: bool,
     /// Add the controlled-player marker.
     pub controlled: bool,
+    /// Optional generated catalog model index; `None` uses the team/keeper kit.
+    pub catalog_index: Option<usize>,
 }
 
 /// All changing match values consumed by one render frame.
@@ -58,6 +60,8 @@ pub struct FrameScene<'a> {
     pub sim_ticks: u64,
     /// Optional free-fly camera; `None` retains the damped ball-follow view.
     pub fly_camera: Option<FlyCamera>,
+    /// Use close-up model showcase framing instead of the broadcast camera.
+    pub viewer_mode: bool,
 }
 
 /// Renderer counters for the built-in diagnostics display.
@@ -112,6 +116,7 @@ pub struct Renderer {
     depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
     player_models: [Mesh; 4],
+    catalog_models: Vec<Mesh>,
     ball_model: Mesh,
     marker_model: Mesh,
     dynamic_vertices: Vec<Vertex>,
@@ -473,35 +478,68 @@ impl Renderer {
             contents: bytemuck::cast_slice(&static_mesh.indices),
             usage: wgpu::BufferUsages::INDEX,
         });
+        let catalog_models = modelgen::player_appearance_catalog()
+            .iter()
+            .map(|appearance| {
+                modelgen::generate_player_model(appearance)
+                    .map(|player| player.mesh)
+                    .map_err(anyhow::Error::new)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        if catalog_models.len() != modelgen::PLAYER_CATALOG_LEN {
+            return Err(anyhow!("generated model catalog has an unexpected length"));
+        }
+        let make_player = |colors: PlayerColors, goalkeeper: bool| -> Result<Mesh> {
+            let appearance = modelgen::PlayerAppearance {
+                colors,
+                goalkeeper,
+                ..modelgen::PlayerAppearance::default()
+            };
+            modelgen::generate_player_model(&appearance)
+                .map(|player| player.mesh)
+                .map_err(anyhow::Error::new)
+        };
         let player_models = [
-            modelgen::football_player(PlayerColors {
-                skin: [0.69, 0.44, 0.30, 1.0],
-                shirt: [0.82, 0.07, 0.045, 1.0],
-                shorts: [0.09, 0.13, 0.68, 1.0],
-                socks: [0.91, 0.89, 0.78, 1.0],
-                boots: [0.035, 0.04, 0.05, 1.0],
-            }),
-            modelgen::football_player(PlayerColors {
-                skin: [0.72, 0.49, 0.35, 1.0],
-                shirt: [0.93, 0.76, 0.06, 1.0],
-                shorts: [0.11, 0.11, 0.10, 1.0],
-                socks: [0.93, 0.76, 0.06, 1.0],
-                boots: [0.035, 0.04, 0.05, 1.0],
-            }),
-            modelgen::football_player(PlayerColors {
-                skin: [0.55, 0.34, 0.22, 1.0],
-                shirt: [0.035, 0.58, 0.79, 1.0],
-                shorts: [0.035, 0.12, 0.36, 1.0],
-                socks: [0.88, 0.90, 0.91, 1.0],
-                boots: [0.035, 0.04, 0.05, 1.0],
-            }),
-            modelgen::football_player(PlayerColors {
-                skin: [0.63, 0.40, 0.27, 1.0],
-                shirt: [0.12, 0.74, 0.31, 1.0],
-                shorts: [0.05, 0.24, 0.12, 1.0],
-                socks: [0.12, 0.74, 0.31, 1.0],
-                boots: [0.035, 0.04, 0.05, 1.0],
-            }),
+            make_player(
+                PlayerColors {
+                    skin: [0.69, 0.44, 0.30, 1.0],
+                    shirt: [0.82, 0.07, 0.045, 1.0],
+                    shorts: [0.09, 0.13, 0.68, 1.0],
+                    socks: [0.91, 0.89, 0.78, 1.0],
+                    boots: [0.035, 0.04, 0.05, 1.0],
+                },
+                false,
+            )?,
+            make_player(
+                PlayerColors {
+                    skin: [0.72, 0.49, 0.35, 1.0],
+                    shirt: [0.93, 0.76, 0.06, 1.0],
+                    shorts: [0.11, 0.11, 0.10, 1.0],
+                    socks: [0.93, 0.76, 0.06, 1.0],
+                    boots: [0.035, 0.04, 0.05, 1.0],
+                },
+                true,
+            )?,
+            make_player(
+                PlayerColors {
+                    skin: [0.55, 0.34, 0.22, 1.0],
+                    shirt: [0.035, 0.58, 0.79, 1.0],
+                    shorts: [0.035, 0.12, 0.36, 1.0],
+                    socks: [0.88, 0.90, 0.91, 1.0],
+                    boots: [0.035, 0.04, 0.05, 1.0],
+                },
+                false,
+            )?,
+            make_player(
+                PlayerColors {
+                    skin: [0.63, 0.40, 0.27, 1.0],
+                    shirt: [0.12, 0.74, 0.31, 1.0],
+                    shorts: [0.05, 0.24, 0.12, 1.0],
+                    socks: [0.12, 0.74, 0.31, 1.0],
+                    boots: [0.035, 0.04, 0.05, 1.0],
+                },
+                true,
+            )?,
         ];
         let ball_model = football_ball(0.11, [0.95, 0.94, 0.86, 1.0], [0.055, 0.06, 0.08, 1.0]);
         let marker_model = box_mesh(Vec3::new(1.05, 0.035, 1.05), [0.95, 0.77, 0.05, 1.0]);
@@ -509,13 +547,13 @@ impl Renderer {
         let dynamic_vertex = create_sized_buffer(
             &device,
             "dynamic-world-vertices",
-            4_000_000,
+            6_000_000,
             wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         );
         let dynamic_index = create_sized_buffer(
             &device,
             "dynamic-world-indices",
-            1_500_000,
+            2_000_000,
             wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         );
         let ui_vertex = create_sized_buffer(
@@ -560,10 +598,11 @@ impl Renderer {
             depth_texture,
             depth_view,
             player_models,
+            catalog_models,
             ball_model,
             marker_model,
-            dynamic_vertices: Vec::with_capacity(32_000),
-            dynamic_indices: Vec::with_capacity(120_000),
+            dynamic_vertices: Vec::with_capacity(96_000),
+            dynamic_indices: Vec::with_capacity(400_000),
             ui_vertices: Vec::with_capacity(50_000),
             camera_target: Vec3::ZERO,
             size: (size.width.max(1), size.height.max(1)),
@@ -613,16 +652,23 @@ impl Renderer {
         canvas: &UiCanvas,
     ) -> std::result::Result<RenderStats, wgpu::SurfaceError> {
         self.update_dynamic_geometry(scene);
-        let desired_target = Vec3::new(
-            scene.ball_position.x * 0.24,
-            0.0,
-            scene.ball_position.y * 0.18,
-        );
-        self.camera_target = self.camera_target.lerp(desired_target, 0.045);
+        let desired_target = if scene.viewer_mode {
+            Vec3::new(0.0, 0.9, 0.0)
+        } else {
+            Vec3::new(
+                scene.ball_position.x * 0.24,
+                0.0,
+                scene.ball_position.y * 0.18,
+            )
+        };
+        self.camera_target = self
+            .camera_target
+            .lerp(desired_target, if scene.viewer_mode { 0.16 } else { 0.045 });
         let camera = make_camera_uniform(
             self.camera_target,
             self.size.0 as f32 / self.size.1.max(1) as f32,
             scene.fly_camera,
+            scene.viewer_mode,
         );
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
@@ -739,16 +785,21 @@ impl Renderer {
         let width = width.clamp(320, 3840);
         let height = height.clamp(240, 2160);
         self.update_dynamic_geometry(scene);
-        let target = Vec3::new(
-            scene.ball_position.x * 0.24,
-            0.0,
-            scene.ball_position.y * 0.18,
-        );
+        let target = if scene.viewer_mode {
+            Vec3::new(0.0, 0.9, 0.0)
+        } else {
+            Vec3::new(
+                scene.ball_position.x * 0.24,
+                0.0,
+                scene.ball_position.y * 0.18,
+            )
+        };
         self.camera_target = self.camera_target.lerp(target, 0.25);
         let camera = make_camera_uniform(
             self.camera_target,
             width as f32 / height as f32,
             scene.fly_camera,
+            scene.viewer_mode,
         );
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
@@ -966,8 +1017,12 @@ impl Renderer {
             let transform =
                 Mat4::from_translation(Vec3::new(player.position.x, bob, player.position.y))
                     * Mat4::from_rotation_y(yaw);
+            let model = player
+                .catalog_index
+                .and_then(|index| self.catalog_models.get(index))
+                .unwrap_or(&self.player_models[model_index]);
             append_mesh(
-                &self.player_models[model_index],
+                model,
                 transform,
                 &mut self.dynamic_vertices,
                 &mut self.dynamic_indices,
@@ -1017,6 +1072,7 @@ fn make_camera_uniform(
     target: Vec3,
     aspect_ratio: f32,
     fly_camera: Option<FlyCamera>,
+    viewer_mode: bool,
 ) -> CameraUniform {
     let aspect = if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
         aspect_ratio
@@ -1026,7 +1082,12 @@ fn make_camera_uniform(
     let projection = Mat4::perspective_rh(43.0_f32.to_radians(), aspect, 0.1, 320.0);
     let view_proj = fly_camera.map_or_else(
         || {
-            let eye = target + Vec3::new(0.0, 93.0, 76.0);
+            let offset = if viewer_mode {
+                Vec3::new(0.0, 9.0, 16.0)
+            } else {
+                Vec3::new(0.0, 93.0, 76.0)
+            };
+            let eye = target + offset;
             projection * Mat4::look_at_rh(eye, target, Vec3::Y)
         },
         |camera| camera.view_projection(aspect),
@@ -1268,7 +1329,7 @@ mod tests {
     #[test]
     fn directional_shadow_frustum_contains_the_generated_stadium() {
         let stadium = build_static_mesh().expect("procedural stadium");
-        let camera = make_camera_uniform(Vec3::ZERO, 1.0, None);
+        let camera = make_camera_uniform(Vec3::ZERO, 1.0, None, false);
         let light_view_projection = Mat4::from_cols_array_2d(&camera.light_view_proj);
         for vertex in &stadium.vertices {
             let clip = light_view_projection * Vec3::from_array(vertex.position).extend(1.0);

@@ -4,6 +4,9 @@
 mod camera;
 mod renderer;
 
+/// Number of generated model appearances available to the native viewer.
+pub const PLAYER_CATALOG_LEN: usize = modelgen::PLAYER_CATALOG_LEN;
+
 pub use camera::FlyCamera;
 pub use renderer::{FrameScene, PlayerFrame, RenderStats, Renderer};
 pub use wgpu::SurfaceError;
