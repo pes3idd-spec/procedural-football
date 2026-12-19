@@ -317,6 +317,8 @@ pub struct Match {
     pub stats: Statistics,
     /// Current match phase.
     pub phase: MatchPhase,
+    /// Whether teams have switched attacking ends for the second half.
+    switched_ends: bool,
     /// Simulated time in the current half.
     pub half_time: f32,
     /// Total fixed steps completed.
@@ -396,6 +398,7 @@ impl Match {
             nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
             phase: MatchPhase::FirstHalf,
+            switched_ends: false,
             half_time: 0.0,
             steps: 0,
             controlled_player: 9,
@@ -410,6 +413,10 @@ impl Match {
     /// Returns the home-team player currently controlled by the user.
     pub fn controlled(&self) -> Option<&Player> {
         self.home.get(self.controlled_player)
+    }
+
+    fn attacking_sign(&self, side: Side) -> f32 {
+        side.sign() * if self.switched_ends { -1.0 } else { 1.0 }
     }
 
     /// Returns the active kick clip player and elapsed time for rendering.
@@ -445,7 +452,12 @@ impl Match {
                 positive_x,
                 crossing,
             } => {
-                let attacking_side = if positive_x { Side::Home } else { Side::Away };
+                let home_attacks_positive = self.attacking_sign(Side::Home) > 0.0;
+                let attacking_side = if positive_x == home_attacks_positive {
+                    Side::Home
+                } else {
+                    Side::Away
+                };
                 let last_touch_side = self.last_touch.map_or(attacking_side, |touch| touch.side);
                 if last_touch_side == attacking_side {
                     let x = if positive_x {
@@ -516,6 +528,28 @@ impl Match {
         self.last_touch = owner;
     }
 
+    fn start_second_half(&mut self, input: Input) {
+        self.switched_ends = true;
+        for player in self.home.iter_mut().chain(self.away.iter_mut()) {
+            player.position.x = -player.position.x;
+            player.velocity.x = -player.velocity.x;
+            player.home_position.x = -player.home_position.x;
+        }
+        self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
+        self.ball.velocity = Vec3::ZERO;
+        self.ball.spin = Vec3::ZERO;
+        self.possession = None;
+        self.last_touch = None;
+        self.pending_pass = None;
+        self.goal_pause = 0;
+        self.restart = None;
+        self.phase = MatchPhase::SecondHalf;
+        self.half_time = 0.0;
+        self.kick_controller.cancel_for_dead_ball(input);
+        self.switch_latched = input.switch_player;
+        self.assign_restart_possession(Side::Away);
+    }
+
     /// Advances exactly one fixed timestep using the provided input.
     pub fn step(&mut self, input: Input) -> Result<(), SimError> {
         self.step_dt(input, self.settings.fixed_dt)
@@ -534,22 +568,23 @@ impl Match {
             self.phase = MatchPhase::Finished;
             return Ok(());
         }
-        let restart_active = self.restart.is_some();
-        if self.phase == MatchPhase::HalfTime && !restart_active {
-            self.phase = MatchPhase::SecondHalf;
-            self.half_time = 0.0;
+        if self.phase == MatchPhase::HalfTime && self.restart.is_none() {
+            self.start_second_half(input);
         }
+        let restart_active = self.restart.is_some();
         if !restart_active
             && (self.phase == MatchPhase::FirstHalf || self.phase == MatchPhase::SecondHalf)
         {
             self.half_time += dt;
             if self.half_time >= self.settings.half_seconds {
-                self.half_time = 0.0;
+                self.half_time = self.settings.half_seconds;
                 self.phase = if self.phase == MatchPhase::FirstHalf {
                     MatchPhase::HalfTime
                 } else {
                     MatchPhase::Finished
                 };
+                self.steps = self.steps.saturating_add(1);
+                return Ok(());
             }
         }
         self.steps = self.steps.saturating_add(1);
@@ -622,6 +657,7 @@ impl Match {
         }
         add(&mut h, self.steps);
         add(&mut h, self.phase as u64);
+        add(&mut h, u64::from(self.switched_ends));
         add(&mut h, u64::from(self.goal_pause));
         float(&mut h, self.half_time);
         if let Some(restart) = self.restart {

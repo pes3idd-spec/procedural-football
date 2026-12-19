@@ -153,7 +153,12 @@ impl Match {
         let ball_velocity = self.ball.velocity;
         let controlled = self.controlled_player;
         let dt = self.settings.fixed_dt;
-        for (team_side, team) in [(Side::Home, &mut self.home), (Side::Away, &mut self.away)] {
+        let home_attack_sign = self.attacking_sign(Side::Home);
+        let away_attack_sign = self.attacking_sign(Side::Away);
+        for (team_side, team, attack_sign) in [
+            (Side::Home, &mut self.home, home_attack_sign),
+            (Side::Away, &mut self.away, away_attack_sign),
+        ] {
             for player in team.iter_mut() {
                 let desired = if team_side == Side::Home && player.id == controlled {
                     let mut move_dir = Vec3::new(input.movement.x, input.movement.y, 0.0);
@@ -165,9 +170,15 @@ impl Match {
                     move_dir * speed * if sprinting { 1.0 } else { 0.68 }
                 } else {
                     let target = if player.id == 0 {
-                        goalkeeper_target(player, ball_pos, ball_velocity, length, goal_width)
+                        goalkeeper_target_for_direction(
+                            ball_pos,
+                            ball_velocity,
+                            length,
+                            goal_width,
+                            attack_sign,
+                        )
                     } else {
-                        ai_target(player, ball_pos, length)
+                        ai_target(player, ball_pos, length, attack_sign)
                     };
                     let delta = target - player.position;
                     let sprinting = player.id != 0
@@ -225,7 +236,11 @@ impl Match {
             player_id: self.home[idx].id,
         });
         if action == KickAction::Shot {
-            let goal = Vec3::new(self.settings.field_length * 0.5, 0.0, 0.9);
+            let goal = Vec3::new(
+                self.settings.field_length * 0.5 * self.attacking_sign(Side::Home),
+                0.0,
+                0.9,
+            );
             let aim = (goal - self.ball.position).normalize();
             let spread = (self.rng.unit_f32() - 0.5) * 0.10;
             let direction = Vec3::new(aim.x, aim.y + spread, aim.z.max(0.04)).normalize();
@@ -306,21 +321,22 @@ pub(super) fn formation(id: usize) -> (f32, f32) {
     }
 }
 
-fn ai_target(player: &Player, ball: Vec3, length: f32) -> Vec3 {
+fn ai_target(player: &Player, ball: Vec3, length: f32, attack_sign: f32) -> Vec3 {
     let is_nearest = (player.position - ball).length() < 19.0;
     if is_nearest {
-        let goal_x = length * 0.5 * player.side.sign();
+        let goal_x = length * 0.5 * attack_sign;
         let goal = Vec3::new(goal_x, 0.0, 0.0);
         let intercept = ball + (goal - ball).normalize_or_zero() * 1.2;
         Vec3::new(intercept.x, intercept.y, 0.0)
     } else {
         let ball_shift = Vec3::new(ball.x * 0.16, ball.y * 0.14, 0.0);
         let mut target = player.home_position + ball_shift;
-        target.x += player.side.sign() * 0.5;
+        target.x += attack_sign * 0.5;
         target
     }
 }
 
+#[cfg(test)]
 pub(super) fn goalkeeper_target(
     player: &Player,
     ball_position: Vec3,
@@ -328,7 +344,23 @@ pub(super) fn goalkeeper_target(
     field_length: f32,
     goal_width: f32,
 ) -> Vec3 {
-    let goal_direction = -player.side.sign();
+    goalkeeper_target_for_direction(
+        ball_position,
+        ball_velocity,
+        field_length,
+        goal_width,
+        player.side.sign(),
+    )
+}
+
+fn goalkeeper_target_for_direction(
+    ball_position: Vec3,
+    ball_velocity: Vec3,
+    field_length: f32,
+    goal_width: f32,
+    attack_sign: f32,
+) -> Vec3 {
+    let goal_direction = -attack_sign;
     let goal_line_x = goal_direction * field_length * 0.5;
     let target_x = goal_line_x - goal_direction * GOALKEEPER_LINE_OFFSET;
     let predicted_time = if ball_velocity.x * goal_direction > 0.0 {

@@ -39,6 +39,17 @@ fn kick_playback_steps(game: &Match) -> usize {
         as usize
 }
 
+fn advance_to_second_half(game: &mut Match) {
+    let steps = (game.settings.half_seconds / game.settings.fixed_dt).ceil() as usize + 2;
+    for _ in 0..steps {
+        if game.phase == MatchPhase::SecondHalf {
+            return;
+        }
+        game.step(Input::default()).expect("advance match phase");
+    }
+    assert_eq!(game.phase, MatchPhase::SecondHalf);
+}
+
 #[test]
 fn equal_seed_and_inputs_are_bitwise_deterministic() {
     let mut a = Match::new(1234, quick()).expect("valid settings");
@@ -636,6 +647,87 @@ fn teams_clock_and_control_contract() {
         .expect("step");
     }
     assert_eq!(game.phase, MatchPhase::Finished);
+}
+
+#[test]
+fn halftime_switches_ends_and_starts_second_half_with_away_possession() {
+    let settings = Settings {
+        half_seconds: 0.05,
+        ..quick()
+    };
+    let mut game = Match::new(145, settings).expect("valid settings");
+    let mut twin = game.clone();
+    while game.phase == MatchPhase::FirstHalf {
+        game.step(Input::default()).expect("reach halftime");
+        twin.step(Input::default()).expect("reach twin halftime");
+    }
+    assert_eq!(game.phase, MatchPhase::HalfTime);
+    assert_eq!(game.state_hash(), twin.state_hash());
+    let home_formation_x: Vec<_> = game
+        .home
+        .iter()
+        .map(|player| player.home_position.x)
+        .collect();
+    let away_formation_x: Vec<_> = game
+        .away
+        .iter()
+        .map(|player| player.home_position.x)
+        .collect();
+
+    game.step(Input::default())
+        .expect("start second half with switched ends");
+    twin.step(Input::default())
+        .expect("start deterministic twin second half");
+
+    assert_eq!(game.phase, MatchPhase::SecondHalf);
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert_eq!(game.possession.map(|owner| owner.side), Some(Side::Away));
+    assert_eq!(game.last_touch, game.possession);
+    for (player, original_x) in game.home.iter().zip(home_formation_x) {
+        assert_eq!(player.home_position.x, -original_x);
+    }
+    for (player, original_x) in game.away.iter().zip(away_formation_x) {
+        assert_eq!(player.home_position.x, -original_x);
+    }
+}
+
+#[test]
+fn goal_and_restart_awards_follow_switched_attacking_ends() {
+    let mut game = Match::new(
+        146,
+        Settings {
+            half_seconds: 0.05,
+            ..quick()
+        },
+    )
+    .expect("valid settings");
+    advance_to_second_half(&mut game);
+    game.possession = None;
+    game.last_touch = None;
+    let field_x = game.settings.field_length * 0.5;
+    game.ball.position = Vec3::new(field_x - 0.1, 0.0, 1.0);
+    game.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
+    game.step(Input::default())
+        .expect("score at the switched positive-X goal");
+    assert_eq!(game.stats.home_goals, 0);
+    assert_eq!(game.stats.away_goals, 1);
+
+    let mut restart = Match::new(147, quick()).expect("valid settings");
+    restart.switched_ends = true;
+    restart.last_touch = Some(Possession {
+        side: Side::Away,
+        player_id: 4,
+    });
+    restart.start_restart(
+        physics::BoundaryExit::GoalLine {
+            positive_x: true,
+            crossing: Vec3::new(field_x, 4.0, restart.ball.radius),
+        },
+        Input::default(),
+    );
+    let restart = restart.restart.expect("switched-end goal kick");
+    assert_eq!(restart.kind, RestartKind::GoalKick);
+    assert_eq!(restart.awarded_to, Side::Home);
 }
 
 #[test]

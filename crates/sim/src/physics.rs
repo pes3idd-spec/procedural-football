@@ -1,6 +1,6 @@
 //! Ball integration, goal-frame contact, and swept scoring logic.
 
-use super::Match;
+use super::{Match, Side};
 use glam::Vec3;
 
 const GOAL_FRAME_RADIUS: f32 = 0.06;
@@ -177,10 +177,14 @@ impl Match {
             return;
         }
 
-        if attacking_positive_x {
-            self.stats.home_goals = self.stats.home_goals.saturating_add(1);
+        let home_attacks_positive = self.attacking_sign(Side::Home) > 0.0;
+        match if attacking_positive_x == home_attacks_positive {
+            Side::Home
         } else {
-            self.stats.away_goals = self.stats.away_goals.saturating_add(1);
+            Side::Away
+        } {
+            Side::Home => self.stats.home_goals = self.stats.home_goals.saturating_add(1),
+            Side::Away => self.stats.away_goals = self.stats.away_goals.saturating_add(1),
         }
         self.stats.goals = self.stats.goals.saturating_add(1);
         self.possession = None;

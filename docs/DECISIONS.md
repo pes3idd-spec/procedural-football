@@ -63,6 +63,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Reserve stable roster ID 0 as the goalkeeper for each side. During AI movement, place the keeper 1.0 m in front of its defended goal line, track the ball's current lateral coordinate, and predict a goal-line crossing only when the ball is moving toward that goal and would arrive within 2.0 s. Clamp the target 0.5 m inside each post center and reuse ordinary acceleration, pace and stamina handling. This deterministic positioning-only slice does not implement keeper catches, dives, saves, rushing, distribution, dedicated animation/IK or goal-kick behavior; it is not full goalkeeper AI.
 
+### M5 halftime and end-switch slice
+
+- Stop the simulation on the first-half boundary in `HalfTime`; begin the second half on the next fixed-step call. Flip each player's position, velocity and formation anchor across the pitch, reset the ball at midfield, and give the nearest Away player simplified restart possession. Hash the switched-end flag and use each team's current attack direction for AI positioning, keeper positioning, keyboard shots, goal attribution and goal-line restart awards. This implements deterministic side switching, not a first-half kickoff procedure, a referee sequence, or a full restart animation/release flow; the halftime break is currently one simulation step.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

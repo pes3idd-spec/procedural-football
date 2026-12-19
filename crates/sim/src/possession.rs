@@ -28,7 +28,7 @@ impl Match {
         let direction = if planar_velocity.length_squared() > 0.04 {
             planar_velocity.normalize()
         } else {
-            Vec3::new(owner.side.sign(), 0.0, 0.0)
+            Vec3::new(self.attacking_sign(owner.side), 0.0, 0.0)
         };
         self.ball.position = position + direction * DRIBBLE_OFFSET + Vec3::Z * self.ball.radius;
         self.ball.velocity = planar_velocity * 0.55;
