@@ -79,6 +79,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - When a restart countdown gives the nearest awarded-side player possession, stage that taker 0.58 m behind the restart spot along the team attack direction and clear its velocity; the normal possession sync then attaches the ball beside the taker on the first live step, subject to player pitch bounds. Also select that taker for human control if Home is awarded; keep the current Home selection when Away is awarded. This makes restart possession reachable without claiming a dedicated throw-in, corner or goal-kick release.
 
+### M5 executable set-piece release
+
+- Keep the dead-ball countdown and staged possession, then wait for a fresh rising-edge `R` input before Home releases a throw-in, corner or goal kick; Away AI releases deterministically on its next step. Keep the half clock paused while a Home taker waits, and hash both pending release state and the input latch so replays remain deterministic. Use bounded direct ball-launch profiles aimed inward for throw-ins, into the central penalty area for corners, and away from the defending goal for goal kicks. The current authored animation is a short foot kick, so do not reuse it as a throw or goalkeeper set-piece clip. The headless smoke harness supplies the release input. This adds playable ball releases, not legal throw-in form, a referee sequence, controller mapping or dedicated goalkeeper/throw animations.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

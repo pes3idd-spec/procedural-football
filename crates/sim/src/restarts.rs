@@ -1,0 +1,61 @@
+//! Deterministic release profiles for awarded set pieces.
+
+use super::{Input, Match, RestartKind, RestartState, Side};
+use glam::Vec3;
+
+impl Match {
+    pub(super) fn release_pending_restart(&mut self, restart: RestartState, input: Input) {
+        let Some(owner) = self
+            .possession
+            .filter(|owner| owner.side == restart.awarded_to)
+        else {
+            return;
+        };
+        let team = if owner.side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        if !team.iter().any(|player| player.id == owner.player_id) {
+            return;
+        }
+
+        let attack_sign = self.attacking_sign(owner.side);
+        let (position, direction, horizontal_speed, vertical_speed) = match restart.kind {
+            RestartKind::ThrowIn => {
+                let inward_y = if restart.position.y >= 0.0 { -1.0 } else { 1.0 };
+                let direction = Vec3::new(attack_sign * 0.45, inward_y, 0.0).normalize();
+                (restart.position + Vec3::Z * 1.55, direction, 9.0, 5.5)
+            }
+            RestartKind::Corner => {
+                let field_y = self.settings.field_width * 0.5;
+                let target = Vec3::new(
+                    restart.position.x - attack_sign * 10.0,
+                    (input.movement.y.clamp(-1.0, 1.0) * 8.0).clamp(-field_y + 0.5, field_y - 0.5),
+                    0.0,
+                );
+                let direction = (target - restart.position).normalize_or_zero();
+                (restart.position, direction, 18.0, 6.0)
+            }
+            RestartKind::GoalKick => {
+                let direction =
+                    Vec3::new(attack_sign, input.movement.y.clamp(-1.0, 1.0) * 0.35, 0.0)
+                        .normalize();
+                (restart.position, direction, 24.0, 6.0)
+            }
+            RestartKind::KickOff => return,
+        };
+
+        if direction.length_squared() <= 1.0e-6 {
+            return;
+        }
+        self.ball.position = position;
+        self.ball.velocity = direction * horizontal_speed + Vec3::Z * vertical_speed;
+        self.ball.spin = Vec3::ZERO;
+        self.last_touch = Some(owner);
+        self.possession = None;
+        self.pending_pass = None;
+        self.pending_restart = None;
+        self.kick_controller.cancel_for_dead_ball(input);
+    }
+}

@@ -210,6 +210,7 @@ fn equal_seed_and_inputs_are_bitwise_deterministic() {
             sprint: i % 7 == 0,
             pass: i % 59 == 0,
             shoot: i % 97 == 0,
+            restart_release: i % 239 == 0,
             switch_player: i % 211 == 0,
         };
         a.step(input).expect("step");
@@ -1138,9 +1139,23 @@ fn high_speed_touchline_exit_awards_one_throw_in_and_pauses_match_clock() {
     assert_eq!(awarded_player.side, Side::Away);
     assert_eq!(game.last_touch, Some(awarded_player));
 
+    assert!(game.restart_release_pending());
     game.step(Input::default())
-        .expect("resume clock after restart");
-    twin.step(Input::default()).expect("resume twin clock");
+        .expect("AI releases the awarded throw-in");
+    twin.step(Input::default())
+        .expect("AI releases the twin throw-in");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(!game.restart_release_pending());
+    assert!(game.possession.is_none());
+    assert_eq!(game.last_touch, Some(awarded_player));
+    assert!(game.ball.velocity.y < 0.0);
+    assert_eq!(game.half_time, paused_clock);
+    assert_eq!(game.phase, MatchPhase::FirstHalf);
+
+    game.step(Input::default())
+        .expect("resume clock after restart release");
+    twin.step(Input::default())
+        .expect("resume twin clock after release");
     assert_eq!(game.state_hash(), twin.state_hash());
     assert_eq!(game.phase, MatchPhase::HalfTime);
     assert_eq!(game.stats.throw_ins, 1);
@@ -1185,6 +1200,7 @@ fn awarded_home_restart_positions_and_selects_nearest_taker() {
     );
     assert_eq!(game.controlled_player, 4);
     assert_eq!(game.controlled().map(|player| player.id), Some(taker_id));
+    assert!(game.restart_release_pending());
     assert!((game.home[4].position.x - (restart.position.x - 0.58)).abs() < 0.001);
     let restart_y = restart.position.y.clamp(-field_y + 0.5, field_y - 0.5);
     assert!((game.home[4].position.y - restart_y).abs() < 0.001);
@@ -1193,6 +1209,179 @@ fn awarded_home_restart_positions_and_selects_nearest_taker() {
         .expect("attach the ball to the staged restart taker");
     assert!((game.ball.position.x - restart.position.x).abs() < 0.001);
     assert!((game.ball.position.y - restart_y).abs() < 0.001);
+}
+
+#[test]
+fn restart_release_requires_a_fresh_input_edge_after_the_countdown() {
+    let mut game = live_match(135, quick()).expect("valid settings");
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(4.0, field_y, game.ball.radius);
+    game.ball.position = position;
+    game.ball.velocity = Vec3::ZERO;
+    game.restart = Some(RestartState {
+        kind: RestartKind::ThrowIn,
+        awarded_to: Side::Home,
+        position,
+        ticks_remaining: 2,
+    });
+    let held = Input {
+        restart_release: true,
+        ..Input::default()
+    };
+
+    game.step(held).expect("first countdown tick");
+    assert_eq!(game.restart.map(|state| state.ticks_remaining), Some(1));
+    game.step(held).expect("countdown finishes");
+    assert!(game.restart.is_none());
+    assert!(game.restart_release_pending());
+    assert!(game.ball.velocity.length_squared() <= f32::EPSILON);
+
+    game.step(held)
+        .expect("held key must not buffer into release");
+    assert!(game.restart_release_pending());
+    assert!(game.ball.velocity.length_squared() <= f32::EPSILON);
+    game.step(Input::default()).expect("release the key");
+    assert!(game.restart_release_pending());
+    game.step(held).expect("fresh press releases the throw-in");
+
+    assert!(!game.restart_release_pending());
+    assert!(game.possession.is_none());
+    assert!(game.ball.velocity.length() > 0.0);
+}
+
+#[test]
+fn set_piece_release_profiles_point_into_play_and_are_deterministic() {
+    let field_x = 52.5;
+    let field_y = 34.0;
+    let radius = 0.11;
+    let cases = [
+        (
+            RestartKind::ThrowIn,
+            false,
+            Vec3::new(12.0, field_y, radius),
+            1.0,
+            -1.0,
+        ),
+        (
+            RestartKind::ThrowIn,
+            false,
+            Vec3::new(-12.0, -field_y, radius),
+            1.0,
+            1.0,
+        ),
+        (
+            RestartKind::Corner,
+            false,
+            Vec3::new(field_x, field_y, radius),
+            -1.0,
+            -1.0,
+        ),
+        (
+            RestartKind::Corner,
+            true,
+            Vec3::new(-field_x, -field_y, radius),
+            1.0,
+            1.0,
+        ),
+        (
+            RestartKind::GoalKick,
+            false,
+            Vec3::new(-field_x + 5.5, 0.0, radius),
+            1.0,
+            0.0,
+        ),
+        (
+            RestartKind::GoalKick,
+            true,
+            Vec3::new(field_x - 5.5, 0.0, radius),
+            -1.0,
+            0.0,
+        ),
+    ];
+
+    for (index, (kind, switched_ends, position, expected_x, expected_y)) in
+        cases.into_iter().enumerate()
+    {
+        let mut game = live_match(136 + index as u64, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        game.restart = None;
+        game.pending_restart = Some(RestartState {
+            kind,
+            awarded_to: Side::Home,
+            position,
+            ticks_remaining: 0,
+        });
+        let owner = Possession {
+            side: Side::Home,
+            player_id: game.home[game.controlled_player].id,
+        };
+        game.possession = Some(owner);
+        game.last_touch = Some(owner);
+        game.ball.position = position;
+        game.ball.velocity = Vec3::ZERO;
+        game.ball.spin = Vec3::ZERO;
+        game.restart_release_latched = false;
+        let mut twin = game.clone();
+        let release = Input {
+            restart_release: true,
+            ..Input::default()
+        };
+
+        game.step(release).expect("release set piece");
+        twin.step(release)
+            .expect("release deterministic twin set piece");
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert!(!game.restart_release_pending());
+        assert!(game.possession.is_none());
+        assert_eq!(game.last_touch, Some(owner));
+        assert!(game.ball.velocity.is_finite());
+        assert!(game.ball.velocity.length() > 0.0);
+        assert!(game.ball.velocity.length() < 35.0);
+        assert!(game.ball.velocity.x * expected_x > 0.0);
+        if expected_y != 0.0 {
+            assert!(game.ball.velocity.y * expected_y > 0.0);
+        }
+
+        game.step(Input::default()).expect("advance released ball");
+        twin.step(Input::default())
+            .expect("advance released twin ball");
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert!(game.restart.is_none());
+    }
+}
+
+#[test]
+fn away_ai_releases_its_awarded_goal_kick_deterministically() {
+    let mut game = live_match(143, quick()).expect("valid settings");
+    let field_x = game.settings.field_length * 0.5;
+    let position = Vec3::new(field_x - 5.5, 0.0, game.ball.radius);
+    game.ball.position = position;
+    game.ball.velocity = Vec3::ZERO;
+    game.restart = Some(RestartState {
+        kind: RestartKind::GoalKick,
+        awarded_to: Side::Away,
+        position,
+        ticks_remaining: 1,
+    });
+    let mut twin = game.clone();
+
+    game.step(Input::default())
+        .expect("finish AI restart countdown");
+    twin.step(Input::default())
+        .expect("finish twin restart countdown");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(game.restart_release_pending());
+    let owner = game.possession.expect("AI receives restart possession");
+    assert_eq!(owner.side, Side::Away);
+
+    game.step(Input::default()).expect("AI releases goal kick");
+    twin.step(Input::default())
+        .expect("AI releases twin goal kick");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(!game.restart_release_pending());
+    assert!(game.possession.is_none());
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.ball.velocity.x < 0.0);
 }
 
 #[test]
@@ -1268,6 +1457,19 @@ fn last_touch_restart_award_and_countdown_are_included_in_state_hash() {
         .expect("restart state")
         .ticks_remaining -= 1;
     assert_ne!(restarted.state_hash(), countdown_hash);
+
+    let mut waiting_release = base.clone();
+    waiting_release.restart = None;
+    waiting_release.pending_restart = Some(RestartState {
+        kind: RestartKind::ThrowIn,
+        awarded_to: Side::Home,
+        position: Vec3::new(0.0, 34.0, waiting_release.ball.radius),
+        ticks_remaining: 0,
+    });
+    let waiting_hash = waiting_release.state_hash();
+    assert_ne!(waiting_hash, base_hash);
+    waiting_release.restart_release_latched = true;
+    assert_ne!(waiting_release.state_hash(), waiting_hash);
 }
 
 #[test]

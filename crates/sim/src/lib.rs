@@ -9,6 +9,7 @@ mod gameplay;
 mod net;
 mod physics;
 mod possession;
+mod restarts;
 #[cfg(test)]
 mod tests;
 
@@ -190,6 +191,8 @@ pub struct Input {
     pub pass: bool,
     /// Rising edge requests a shot; the authored `ball_contact` event applies it.
     pub shoot: bool,
+    /// Rising edge releases a pending throw-in, corner or goal kick.
+    pub restart_release: bool,
     /// Move faster while held.
     pub sprint: bool,
     /// Cycle controlled player to another teammate while held.
@@ -315,6 +318,8 @@ pub struct Match {
     pub last_touch: Option<Possession>,
     /// Active out-of-play restart countdown, if any.
     pub restart: Option<RestartState>,
+    pending_restart: Option<RestartState>,
+    restart_release_latched: bool,
     /// Damped spring grids for the positive-X and negative-X goal nets.
     pub nets: [GoalNet; 2],
     /// Match statistics.
@@ -399,6 +404,8 @@ impl Match {
             possession: None,
             last_touch: None,
             restart: None,
+            pending_restart: None,
+            restart_release_latched: false,
             nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
             phase: MatchPhase::FirstHalf,
@@ -419,6 +426,11 @@ impl Match {
     /// Returns the home-team player currently controlled by the user.
     pub fn controlled(&self) -> Option<&Player> {
         self.home.get(self.controlled_player)
+    }
+
+    /// Returns whether a non-kickoff restart is waiting for a release action.
+    pub fn restart_release_pending(&self) -> bool {
+        self.pending_restart.is_some()
     }
 
     fn attacking_sign(&self, side: Side) -> f32 {
@@ -503,6 +515,7 @@ impl Match {
         }
         self.possession = None;
         self.pending_pass = None;
+        self.pending_restart = None;
         self.ball.position = position;
         self.ball.velocity = Vec3::ZERO;
         self.ball.spin = Vec3::ZERO;
@@ -550,6 +563,7 @@ impl Match {
         self.possession = None;
         self.last_touch = None;
         self.pending_pass = None;
+        self.pending_restart = None;
         self.goal_pause = 0;
         self.restart = Some(RestartState {
             kind: RestartKind::KickOff,
@@ -647,10 +661,12 @@ impl Match {
             self.phase = MatchPhase::Finished;
             return Ok(());
         }
+        let restart_release_edge = input.restart_release && !self.restart_release_latched;
+        self.restart_release_latched = input.restart_release;
         if self.phase == MatchPhase::HalfTime && self.restart.is_none() {
             self.start_second_half(input);
         }
-        let restart_active = self.restart.is_some();
+        let restart_active = self.restart.is_some() || self.pending_restart.is_some();
         if !restart_active
             && (self.phase == MatchPhase::FirstHalf || self.phase == MatchPhase::SecondHalf)
         {
@@ -694,6 +710,17 @@ impl Match {
             }
             if restart_finished {
                 self.assign_restart_possession(restart.awarded_to, restart.position);
+                if restart.kind != RestartKind::KickOff {
+                    self.pending_restart = Some(restart);
+                }
+            }
+            return Ok(());
+        }
+        if let Some(restart) = self.pending_restart {
+            self.sync_possession_ball();
+            self.switch_latched = input.switch_player;
+            if restart.awarded_to != Side::Home || restart_release_edge {
+                self.release_pending_restart(restart, input);
             }
             return Ok(());
         }
@@ -768,25 +795,28 @@ impl Match {
         add(&mut h, u64::from(self.switched_ends));
         add(&mut h, u64::from(self.goal_pause));
         float(&mut h, self.half_time);
-        if let Some(restart) = self.restart {
-            add(&mut h, 1);
-            add(
-                &mut h,
-                match restart.kind {
-                    RestartKind::KickOff => 4,
-                    RestartKind::ThrowIn => 1,
-                    RestartKind::Corner => 2,
-                    RestartKind::GoalKick => 3,
-                },
-            );
-            add(&mut h, restart.awarded_to.index() as u64);
-            for value in [restart.position.x, restart.position.y, restart.position.z] {
-                float(&mut h, value);
+        for (tag, restart) in [(1u64, self.restart), (2u64, self.pending_restart)] {
+            if let Some(restart) = restart {
+                add(&mut h, tag);
+                add(
+                    &mut h,
+                    match restart.kind {
+                        RestartKind::KickOff => 4,
+                        RestartKind::ThrowIn => 1,
+                        RestartKind::Corner => 2,
+                        RestartKind::GoalKick => 3,
+                    },
+                );
+                add(&mut h, restart.awarded_to.index() as u64);
+                for value in [restart.position.x, restart.position.y, restart.position.z] {
+                    float(&mut h, value);
+                }
+                add(&mut h, u64::from(restart.ticks_remaining));
+            } else {
+                add(&mut h, 0);
             }
-            add(&mut h, u64::from(restart.ticks_remaining));
-        } else {
-            add(&mut h, 0);
         }
+        add(&mut h, u64::from(self.restart_release_latched));
         if let Some(touch) = self.last_touch {
             add(&mut h, 1);
             add(&mut h, touch.side.index() as u64);
