@@ -7,7 +7,7 @@ The application is a native Rust desktop executable. `winit` owns the OS window 
 | Crate | Responsibility |
 | --- | --- |
 | `modelgen` | CPU-side mesh primitives, football pitch/stadium pieces, player/ball geometry, bounds and mesh validation. |
-| `sim` | Deterministic fixed-step match state, teams, player movement, ball behavior, scoring and basic AI. |
+| `sim` | Deterministic fixed-step match state, teams, player movement, possession/receiving, ball behavior, goal-net spring state, scoring and basic AI. |
 | `anim` | Small custom animation primitives, interpolation/blending helpers, gait and analytic two-bone IK utilities. |
 | `render` | Native surface/device setup, WGSL pipelines, procedural stadium/player/ball draw data, HUD pass and offscreen PNG readback. |
 | `ui` | Resolution-aware batched rectangles, generated pixel glyphs and indexed 2D HUD geometry. |
@@ -18,7 +18,7 @@ The application is a native Rust desktop executable. `winit` owns the OS window 
 
 The game initializes settings and a seeded match, then creates a native `winit` window and a `wgpu` surface/device. Input is collected from physical keyboard keys. Each rendered frame advances the match using an accumulator at a fixed 120 Hz step, updates generated player/HUD data, and submits a world pass followed by batched HUD geometry. Vsync and borderless fullscreen can be toggled during play.
 
-The match simulator uses its own deterministic PCG32 generator and fixed-step input/state updates. Headless mode avoids creating a window or graphics device and runs the same simulation loop, which makes deterministic hashes and CI smoke tests repeatable. Screenshot mode creates a hidden native window, renders a single scene into an offscreen multisampled target, maps the image back to CPU memory, and encodes PNG bytes. Adapter selection first requests a high-performance compatible adapter and then asks for a fallback adapter (including WARP where exposed by the platform) if the preferred request fails.
+The match simulator uses its own deterministic PCG32 generator and fixed-step input/state updates. Possession attaches the ball to a stable player identity while receiving traps slow nearby balls; successful teammate receptions complete pending passes. Valid goals inject impulses into a damped 9×5 net-state grid, but visible goal-net geometry has not yet been connected to those displacements. Headless mode avoids creating a window or graphics device and runs the same simulation loop, which makes deterministic hashes and CI smoke tests repeatable. Screenshot mode creates a hidden native window, renders a single scene into an offscreen multisampled target, maps the image back to CPU memory, and encodes PNG bytes. Adapter selection first requests a high-performance compatible adapter and then asks for a fallback adapter (including WARP where exposed by the platform) if the preferred request fails.
 
 ## Dependency policy
 

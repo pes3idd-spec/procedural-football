@@ -6,9 +6,13 @@
 
 use glam::Vec3;
 mod gameplay;
+mod net;
 mod physics;
+mod possession;
 #[cfg(test)]
 mod tests;
+
+pub use net::{GoalNet, GOAL_NET_COLUMNS, GOAL_NET_ROWS};
 
 /// Number of players in a team.
 pub const PLAYERS_PER_TEAM: usize = 11;
@@ -39,6 +43,21 @@ impl Side {
             1
         }
     }
+}
+
+/// Team and player currently controlling the ball.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Possession {
+    /// Side of the player controlling the ball.
+    pub side: Side,
+    /// Stable player identifier within that side.
+    pub player_id: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PassOrigin {
+    side: Side,
+    player_id: usize,
 }
 
 /// Match configuration; dimensions and times are in metres and seconds.
@@ -225,6 +244,10 @@ pub struct Match {
     pub away: Vec<Player>,
     /// Ball state.
     pub ball: Ball,
+    /// Player currently controlling the ball, if any.
+    pub possession: Option<Possession>,
+    /// Damped spring grids for the positive-X and negative-X goal nets.
+    pub nets: [GoalNet; 2],
     /// Match statistics.
     pub stats: Statistics,
     /// Current match phase.
@@ -238,6 +261,7 @@ pub struct Match {
     rng: Pcg32,
     switch_latched: bool,
     goal_pause: u16,
+    pending_pass: Option<PassOrigin>,
 }
 
 impl Match {
@@ -297,6 +321,8 @@ impl Match {
                 spin: Vec3::ZERO,
                 radius: 0.11,
             },
+            possession: None,
+            nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
             phase: MatchPhase::FirstHalf,
             half_time: 0.0,
@@ -305,6 +331,7 @@ impl Match {
             rng: Pcg32::new(seed, 0x853c49e6748fea9b),
             switch_latched: false,
             goal_pause: 0,
+            pending_pass: None,
         })
     }
 
@@ -347,6 +374,9 @@ impl Match {
             }
         }
         self.steps = self.steps.saturating_add(1);
+        for net in &mut self.nets {
+            net.step(dt);
+        }
         if self.goal_pause > 0 {
             self.goal_pause -= 1;
             self.update_players(input);
@@ -357,6 +387,7 @@ impl Match {
         }
         self.switch_latched = input.switch_player;
         self.update_players(input);
+        self.sync_possession_ball();
         self.apply_kick(input);
         let previous_ball_position = self.ball.position;
         self.update_ball(dt, previous_ball_position);
@@ -405,6 +436,25 @@ impl Match {
         ] {
             float(&mut h, x);
         }
+        if let Some(possession) = self.possession {
+            add(&mut h, 1);
+            add(&mut h, possession.side.index() as u64);
+            add(&mut h, possession.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(pass) = self.pending_pass {
+            add(&mut h, 1);
+            add(&mut h, pass.side.index() as u64);
+            add(&mut h, pass.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
+        for net in &self.nets {
+            for value in net.state_values() {
+                float(&mut h, value);
+            }
+        }
         add(&mut h, self.stats.home_goals as u64);
         add(&mut h, self.stats.away_goals as u64);
         add(&mut h, self.stats.home_shots as u64);
@@ -414,22 +464,5 @@ impl Match {
         add(&mut h, self.controlled_player as u64);
         add(&mut h, self.rng.state);
         h
-    }
-
-    fn resolve_player_ball_collisions(&mut self) {
-        for player in self.home.iter().chain(self.away.iter()) {
-            let offset = self.ball.position - player.position;
-            let distance = offset.length();
-            let minimum = self.ball.radius + 0.42;
-            if distance < minimum && distance > 1.0e-5 && self.ball.position.z < 1.6 {
-                let normal = offset / distance;
-                self.ball.position = player.position + normal * minimum;
-                let inward = self.ball.velocity.dot(normal);
-                if inward < 0.0 {
-                    self.ball.velocity -= normal * (1.35 * inward);
-                }
-            }
-        }
-        self.ball.position.z = self.ball.position.z.max(self.ball.radius);
     }
 }

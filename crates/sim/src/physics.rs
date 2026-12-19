@@ -117,6 +117,7 @@ impl Match {
 
     pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
         let field_x = self.settings.field_length * 0.5;
+        let goal_height = self.settings.goal_height;
         let goal_plane = field_x + self.ball.radius;
         let (crossing_x, attacking_positive_x) =
             if previous_position.x <= goal_plane && self.ball.position.x >= goal_plane {
@@ -135,7 +136,7 @@ impl Match {
         let crossing = previous_position.lerp(self.ball.position, t);
         let clear_half_width =
             self.settings.goal_width * 0.5 - self.ball.radius - GOAL_FRAME_RADIUS;
-        let clear_height = self.settings.goal_height - self.ball.radius - GOAL_FRAME_RADIUS;
+        let clear_height = goal_height - self.ball.radius - GOAL_FRAME_RADIUS;
         if crossing.y.abs() > clear_half_width
             || crossing.z < self.ball.radius
             || crossing.z > clear_height
@@ -143,12 +144,19 @@ impl Match {
             return;
         }
 
+        let net_index = if attacking_positive_x { 0 } else { 1 };
+        let impact_across = (crossing.y / self.settings.goal_width + 0.5).clamp(0.0, 1.0);
+        let impact_height = (crossing.z / goal_height).clamp(0.0, 1.0);
+        self.nets[net_index].impact(impact_across, impact_height, self.ball.velocity.length());
+
         if attacking_positive_x {
             self.stats.home_goals = self.stats.home_goals.saturating_add(1);
         } else {
             self.stats.away_goals = self.stats.away_goals.saturating_add(1);
         }
         self.stats.goals = self.stats.goals.saturating_add(1);
+        self.possession = None;
+        self.pending_pass = None;
         self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
         self.ball.velocity = Vec3::ZERO;
         self.ball.spin = Vec3::ZERO;
