@@ -1,9 +1,9 @@
 # Changelog
 
-## [Unreleased] — M1 in progress
+## [Unreleased] — M1 verified
 
 - Added a keyboard fly camera (`C` toggle; WASD move, Q/E rise or descend, arrows look, Shift faster) and a 2048² directional shadow map with 3×3 PCF in the window and screenshot render paths.
-- Expanded shadow-frustum coverage and added a regression test checking every generated stadium vertex; Windows GPU pipeline/screenshot validation is pending. This work does not complete the full game.
+- Expanded shadow-frustum coverage and added a regression test checking every generated stadium vertex. Windows CI run [50488414204](https://github.com/pes3idd-spec/procedural-football/actions/runs/50488414204) generated a valid screenshot PNG and built the native release package. This M1 work does not complete the full game.
 
 ## [0.1.0] — M0 prerelease (2026-12-19)
 

@@ -9,7 +9,7 @@ The public repository contains a native Rust prototype. The buildable bootstrap 
 | Milestone | Status | Notes |
 | --- | --- | --- |
 | M0 — workspace and native window | Complete | Pinned seven-crate workspace, native event loop, wgpu surface, CLI and workflows are merged. Windows CI and the tag-triggered release workflow passed; `v0.1.0` is published as a prerelease. |
-| M1 — renderer and screenshot | In progress | On `feat/m1-renderer`: adds a keyboard fly camera and 2048² directional depth shadow map with 3×3 PCF in window and screenshot passes. Local camera tests and a regression test covering every generated stadium vertex pass; Windows GPU/screenshot validation is pending, so M1 is not yet complete. |
+| M1 — renderer and screenshot | Verified | PR #3 adds a keyboard fly camera and 2048² directional depth shadow map with 3×3 PCF in window and screenshot passes. Windows CI run [50488414204](https://github.com/pes3idd-spec/procedural-football/actions/runs/50488414204) passed and logged `SCREENSHOT_PNG_OK`; the native release build and package also passed. The full game remains incomplete. |
 | M2 — procedural models | Partial | Low-poly generated players, ball, goals and crowd-like stadium geometry exist. Full kit atlas, all player variants, skeleton skinning, and `--viewer` catalog are not complete. |
 | M3 — animation | Partial | Gait, clip/interpolation utilities and two-bone IK primitives have unit tests. Required authored clips, state machine, blend spaces, foot locking and runtime skeletal skinning are incomplete. |
 | M4 — ball and basic play | Partial | Passing/shooting input, simple ball motion/collision and scoring exist. Detailed spin/drag/contact physics, receiving/dribbling, net/post interactions and animation-timed kick contact are incomplete. |
@@ -29,11 +29,11 @@ On the Linux sandbox, these checks passed on `feat/m1-renderer` after the shadow
 - `cargo check --workspace --all-targets`
 - `git diff --check`
 
-The local machine has no display or graphics device, so it cannot validate runtime WGSL pipeline creation or capture a screenshot. Windows CI and screenshot/GPU validation for `feat/m1-renderer` are pending.
+The local machine has no display or graphics device, so it cannot validate runtime WGSL pipeline creation or capture a screenshot. Windows CI run [50488414204](https://github.com/pes3idd-spec/procedural-football/actions/runs/50488414204) exercised the runtime screenshot path and logged `SCREENSHOT_PNG_OK` for the M1 branch.
 
 Windows CI passed formatting, Clippy, workspace tests, the 90-minute simulation (483 ms), screenshot PNG generation, the `x86_64-pc-windows-msvc` release build and ZIP artifact upload. The main-branch run and the tag-triggered Windows Release run also succeeded. The tagged release ZIP and SHA-256 file were downloaded; checksum verification passed, and the archive contains `football.exe`, `README.md` and `LICENSE`. These checks do not verify audio hardware, an interactive playthrough on a user's GPU, or the 60 FPS performance target. The sandbox has no `DISPLAY`, `WAYLAND_DISPLAY` or `/dev/dri`, so local GPU capture is unavailable.
 
 ## Next
 
-1. Finish M1 validation on Windows, then continue M2–M8 on dedicated branches with green PR checks.
+1. Merge the verified M1 PR, then continue M2–M8 on dedicated branches with green PR checks.
 2. Do not publish `v1.0.0` until the documented limitations and gameplay acceptance requirements are addressed.
