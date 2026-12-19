@@ -42,6 +42,12 @@ The published `v0.1.0` is a playable prototype and engineering foundation, not t
 - The pending foul and fixed-step timer participate in deterministic hashing and clear on dead-ball/goal transitions. Six focused regressions cover advantage, rollback and hash behavior. Linux verification is recorded in `PROGRESS.md`; exact-head Windows CI run [50532747558](https://github.com/pes3idd-spec/procedural-football/actions/runs/50532747558) passed for commit `05a86deaa5dd39a37576521f27be5f4d02c94ade`, including formatting, Clippy, tests, the 90-minute smoke, screenshot/viewer probes, x64 MSVC build, packaging and artifact upload. Referee/UI presentation, other foul cases, advantage for other types or contexts, cards, dismissals and stoppage time remain incomplete.
 - The required downloaded-Windows-executable acceptance remains unverified: play two full halves against AI at 60 FPS using a keyboard or controller, score and concede, watch replays, and quit cleanly. No v1.0.0 release is claimed.
 
+### Current first missed-slide yellow caution
+
+- Commit `01d5970` tracks at most one yellow caution per player for a covered missed Home slide-tackle foul against an Away carrier, whether the foul leads to advantage, a direct free kick or a penalty. Clean slide tackles and missed standing-tackle fouls are not booked; player bookings and team totals participate in deterministic hashing.
+- Local Linux verification passed all 125 workspace unit tests (70 in `sim`), formatting, strict Clippy, all-target check, optimized workspace release build, no-default-features `football` build and `git diff --check`. The seed-1 90-minute smoke completed 648120 steps, 0–0, hash `aa9e93359b1e430d` (2400 ms). Exact-head Windows CI run [50535012524](https://github.com/pes3idd-spec/procedural-football/actions/runs/50535012524) passed for `01d597058723d9e7f7464de11ba956849f78fa9d`.
+- This is a first-booking slice, not a complete card system: card UI, booking for other misconduct or Away AI tackles, second-yellow/red cards, dismissals and stoppage time remain open.
+
 ## Game layer, sound and settings
 
 - Implemented input is keyboard-only (move, pass, shoot, sprint, player switch, and narrow Home-vs-Away standing/slide tackle controls). Xbox controllers, local two-player play, through balls/crosses, full referee/tackle behavior and configurable control mapping are absent.
