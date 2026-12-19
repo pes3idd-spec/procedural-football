@@ -83,6 +83,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Keep the dead-ball countdown and staged possession, then wait for a fresh rising-edge `R` input before Home releases a throw-in, corner or goal kick; Away AI releases deterministically on its next step. Keep the half clock paused while a Home taker waits, and hash both pending release state and the input latch so replays remain deterministic. Use bounded direct ball-launch profiles aimed inward for throw-ins, into the central penalty area for corners, and away from the defending goal for goal kicks. The current authored animation is a short foot kick, so do not reuse it as a throw or goalkeeper set-piece clip. The headless smoke harness supplies the release input. This adds playable ball releases, not legal throw-in form, a referee sequence, controller mapping or dedicated goalkeeper/throw animations.
 
+### M5 post-goal kickoff
+
+- Track the scoring side during the 60-tick goal pause, pause the half clock for that celebration, then run the existing kickoff setup/countdown for the team that conceded. Reset player positions from formation anchors and hash the pending kickoff side so the transition is deterministic in either half. This closes the goal-to-kickoff handoff only; stoppage time, celebration/replay flow and the rest of the referee rules remain open.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

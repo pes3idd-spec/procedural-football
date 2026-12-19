@@ -751,6 +751,62 @@ fn valid_goal_triggers_a_damped_net_ripple() {
 }
 
 #[test]
+fn goal_pause_awards_kickoff_to_the_conceding_side_in_both_half_directions() {
+    for (switched_ends, phase, scoring_side, kickoff_side) in [
+        (false, MatchPhase::FirstHalf, Side::Home, Side::Away),
+        (true, MatchPhase::SecondHalf, Side::Away, Side::Home),
+    ] {
+        let mut game = live_match(148, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        game.phase = phase;
+        let field_x = game.settings.field_length * 0.5;
+        game.ball.position = Vec3::new(field_x - 0.1, 0.0, 1.0);
+        game.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
+        game.step(Input::default())
+            .expect("score in positive-X goal");
+
+        match scoring_side {
+            Side::Home => assert_eq!(game.stats.home_goals, 1),
+            Side::Away => assert_eq!(game.stats.away_goals, 1),
+        }
+        assert_eq!(game.pending_kickoff, Some(kickoff_side));
+        let paused_clock = game.half_time;
+        let mut twin = game.clone();
+
+        for _ in 0..60 {
+            game.step(Input::default()).expect("advance goal pause");
+            twin.step(Input::default())
+                .expect("advance deterministic goal pause");
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.half_time, paused_clock);
+        }
+
+        let kickoff = game.restart.expect("goal pause starts a kickoff");
+        assert_eq!(kickoff.kind, RestartKind::KickOff);
+        assert_eq!(kickoff.awarded_to, kickoff_side);
+        assert_eq!(kickoff.ticks_remaining, RESTART_PAUSE_TICKS);
+        assert_eq!(game.ball.position, Vec3::new(0.0, 0.0, game.ball.radius));
+        assert_eq!(game.pending_kickoff, None);
+
+        for _ in 0..RESTART_PAUSE_TICKS {
+            game.step(Input::default())
+                .expect("complete post-goal kickoff countdown");
+            twin.step(Input::default())
+                .expect("complete deterministic post-goal kickoff countdown");
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.half_time, paused_clock);
+        }
+
+        assert!(game.restart.is_none());
+        let owner = game.possession.expect("conceding side receives kickoff");
+        assert_eq!(owner.side, kickoff_side);
+        assert_eq!(owner.player_id, 9);
+        assert_eq!(game.phase, phase);
+        assert_eq!(game.pending_kickoff, None);
+    }
+}
+
+#[test]
 fn outside_frame_or_above_bar_does_not_score() {
     let mut outside = live_match(101, quick()).expect("valid settings");
     let field_x = outside.settings.field_length * 0.5;

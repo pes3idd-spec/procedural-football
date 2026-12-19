@@ -178,15 +178,17 @@ impl Match {
         }
 
         let home_attacks_positive = self.attacking_sign(Side::Home) > 0.0;
-        match if attacking_positive_x == home_attacks_positive {
+        let scoring_side = if attacking_positive_x == home_attacks_positive {
             Side::Home
         } else {
             Side::Away
-        } {
+        };
+        match scoring_side {
             Side::Home => self.stats.home_goals = self.stats.home_goals.saturating_add(1),
             Side::Away => self.stats.away_goals = self.stats.away_goals.saturating_add(1),
         }
         self.stats.goals = self.stats.goals.saturating_add(1);
+        self.pending_kickoff = Some(scoring_side.opponent());
         self.possession = None;
         self.pending_pass = None;
         self.goal_pause = 60;

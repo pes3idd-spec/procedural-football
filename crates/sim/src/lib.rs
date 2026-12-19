@@ -319,6 +319,7 @@ pub struct Match {
     /// Active out-of-play restart countdown, if any.
     pub restart: Option<RestartState>,
     pending_restart: Option<RestartState>,
+    pending_kickoff: Option<Side>,
     restart_release_latched: bool,
     /// Damped spring grids for the positive-X and negative-X goal nets.
     pub nets: [GoalNet; 2],
@@ -405,6 +406,7 @@ impl Match {
             last_touch: None,
             restart: None,
             pending_restart: None,
+            pending_kickoff: None,
             restart_release_latched: false,
             nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
@@ -564,6 +566,7 @@ impl Match {
         self.last_touch = None;
         self.pending_pass = None;
         self.pending_restart = None;
+        self.pending_kickoff = None;
         self.goal_pause = 0;
         self.restart = Some(RestartState {
             kind: RestartKind::KickOff,
@@ -666,7 +669,8 @@ impl Match {
         if self.phase == MatchPhase::HalfTime && self.restart.is_none() {
             self.start_second_half(input);
         }
-        let restart_active = self.restart.is_some() || self.pending_restart.is_some();
+        let restart_active =
+            self.restart.is_some() || self.pending_restart.is_some() || self.goal_pause > 0;
         if !restart_active
             && (self.phase == MatchPhase::FirstHalf || self.phase == MatchPhase::SecondHalf)
         {
@@ -692,6 +696,10 @@ impl Match {
             let previous_ball_position = self.ball.position;
             let _ = self.update_ball(dt, previous_ball_position);
             if self.goal_pause == 0 {
+                if let Some(awarded_to) = self.pending_kickoff.take() {
+                    self.start_kickoff(awarded_to, input);
+                    return Ok(());
+                }
                 self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
                 self.ball.velocity = Vec3::ZERO;
                 self.ball.spin = Vec3::ZERO;
@@ -794,6 +802,11 @@ impl Match {
         add(&mut h, self.phase as u64);
         add(&mut h, u64::from(self.switched_ends));
         add(&mut h, u64::from(self.goal_pause));
+        add(
+            &mut h,
+            self.pending_kickoff
+                .map_or(0, |side| side.index() as u64 + 1),
+        );
         float(&mut h, self.half_time);
         for (tag, restart) in [(1u64, self.restart), (2u64, self.pending_restart)] {
             if let Some(restart) = restart {
