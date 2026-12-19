@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/modelgen",
+    "crates/anim",
+    "crates/render",
+    "crates/sim",
+    "crates/audio",
+    "crates/ui",
+    "crates/game",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"
+repository = "https://github.com/pes3idd-spec/procedural-football"
+
+[workspace.dependencies]
+anyhow = "=1.0.100"
+bytemuck = { version = "=1.24.0", features = ["derive"] }
+glam = { version = "=0.30.9", features = ["serde"] }
+log = "=0.4.29"
+env_logger = "=0.11.8"
+png = "=0.17.16"
+pollster = "=0.4.0"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.149"
+thiserror = "=2.0.17"
+winit = "=0.30.12"
+wgpu = "=27.0.1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev]
+opt-level = 1

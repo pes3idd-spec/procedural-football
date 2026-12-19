@@ -1,0 +1,84 @@
+name: Windows CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install pinned Rust toolchain
+        shell: pwsh
+        run: rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Run 90-minute deterministic smoke test
+        shell: pwsh
+        run: |
+          $timer = [System.Diagnostics.Stopwatch]::StartNew()
+          cargo run --release --no-default-features -p football -- --headless-sim --seed 1 --minutes 90
+          if ($LASTEXITCODE -ne 0) { throw "Headless simulation failed with exit code $LASTEXITCODE" }
+          $timer.Stop()
+          if ($timer.Elapsed.TotalSeconds -ge 60) { throw "Headless smoke test exceeded 60 seconds: $($timer.Elapsed.TotalSeconds)" }
+
+      - name: Probe offscreen screenshot where a GPU adapter is available
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $output = & cargo run --release --no-default-features -p football -- --screenshot dist/screenshot-smoke.png 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($exitCode -eq 0) {
+            $bytes = [System.IO.File]::ReadAllBytes('dist/screenshot-smoke.png')
+            if ($bytes.Length -lt 8) { throw 'Screenshot output is too short to be a PNG file.' }
+            $signature = [System.Convert]::ToHexString([byte[]]$bytes[0..7])
+            if ($signature -ne '89504E470D0A1A0A') {
+              throw 'Screenshot output is not a valid PNG file.'
+            }
+            Write-Host 'SCREENSHOT_PNG_OK'
+          } elseif (($output -join "`n") -match 'no compatible graphics|fallback/WARP adapter|failed to create a window') {
+            Write-Warning 'GPU screenshot probe skipped: this runner did not expose a compatible graphics adapter/window.'
+          } else {
+            throw "Screenshot probe failed unexpectedly (exit code $exitCode)."
+          }
+
+      - name: Build release executable
+        run: cargo build --release --target x86_64-pc-windows-msvc --bin football
+
+      - name: Package Windows executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/package | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/football.exe dist/package/football.exe
+          Copy-Item README.md, LICENSE dist/package/
+          Compress-Archive -Path dist/package/* -DestinationPath dist/football-windows-x64.zip -Force
+
+      - name: Upload Windows x64 package
+        uses: actions/upload-artifact@v7
+        with:
+          name: football-windows-x64
+          path: dist/football-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14

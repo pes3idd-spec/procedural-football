@@ -1,0 +1,26 @@
+[package]
+name = "football"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.97"
+description = "Procedural 3D football game"
+
+[features]
+default = ["hide-console"]
+hide-console = []
+
+[dependencies]
+anim = { path = "../anim" }
+anyhow.workspace = true
+audio = { path = "../audio" }
+env_logger.workspace = true
+glam.workspace = true
+log.workspace = true
+pollster.workspace = true
+render = { path = "../render" }
+serde.workspace = true
+serde_json.workspace = true
+sim = { path = "../sim" }
+ui = { path = "../ui" }
+winit.workspace = true

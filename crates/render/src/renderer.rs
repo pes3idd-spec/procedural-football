@@ -1,0 +1,1112 @@
+use std::sync::Arc;
+use std::{fs::File, path::Path};
+
+use anim::gait;
+use anyhow::{anyhow, Context, Result};
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use modelgen::{
+    box_mesh, football_ball, football_pitch, regulation_goal, stadium_shell, Mesh, PitchConfig,
+    PlayerColors, Vertex,
+};
+use ui::{UiCanvas, UiVertex};
+use wgpu::util::DeviceExt;
+use winit::window::Window;
+
+const SAMPLE_COUNT: u32 = 4;
+const WORLD_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
+const UI_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+
+/// One footballer passed from the simulation to the renderer.
+#[derive(Clone, Copy, Debug)]
+pub struct PlayerFrame {
+    /// Position on the simulation pitch: X across field length, Y across field width.
+    pub position: Vec3,
+    /// Planar velocity in metres per second.
+    pub velocity: Vec3,
+    /// Zero for home, one for away.
+    pub team: usize,
+    /// Use the contrasting generated goalkeeper kit.
+    pub goalkeeper: bool,
+    /// Add the controlled-player marker.
+    pub controlled: bool,
+}
+
+/// All changing match values consumed by one render frame.
+pub struct FrameScene<'a> {
+    /// Player render data, normally 22 entries.
+    pub players: &'a [PlayerFrame],
+    /// Ball position in simulation coordinates (vertical axis is Z).
+    pub ball_position: Vec3,
+    /// Accumulated simulation time in seconds.
+    pub time: f32,
+    /// Home score.
+    pub home_goals: u32,
+    /// Away score.
+    pub away_goals: u32,
+    /// Match clock displayed by the HUD.
+    pub minute: u32,
+    /// Whether to show the CPU/simulation diagnostics panel.
+    pub debug_overlay: bool,
+    /// Frames per second for diagnostics.
+    pub fps: f32,
+    /// Number of fixed simulation ticks completed.
+    pub sim_ticks: u64,
+}
+
+/// Renderer counters for the built-in diagnostics display.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderStats {
+    /// Number of indexed draws submitted.
+    pub draw_calls: u32,
+    /// Number of triangles submitted for the frame.
+    pub triangles: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CameraUniform {
+    view_proj: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct UiUniform {
+    viewport: [f32; 4],
+}
+
+/// Wgpu surface renderer with generated stadium, team, football, and HUD geometry.
+pub struct Renderer {
+    surface: wgpu::Surface<'static>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: wgpu::SurfaceConfiguration,
+    adapter: wgpu::Adapter,
+    world_pipeline: wgpu::RenderPipeline,
+    ui_pipeline: wgpu::RenderPipeline,
+    camera_buffer: wgpu::Buffer,
+    camera_bind_group: wgpu::BindGroup,
+    ui_buffer: wgpu::Buffer,
+    ui_bind_group: wgpu::BindGroup,
+    static_vertex: wgpu::Buffer,
+    static_index: wgpu::Buffer,
+    static_index_count: u32,
+    dynamic_vertex: wgpu::Buffer,
+    dynamic_index: wgpu::Buffer,
+    ui_vertex: wgpu::Buffer,
+    ui_index: wgpu::Buffer,
+    msaa_texture: wgpu::Texture,
+    msaa_view: wgpu::TextureView,
+    depth_texture: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+    player_models: [Mesh; 4],
+    ball_model: Mesh,
+    marker_model: Mesh,
+    dynamic_vertices: Vec<Vertex>,
+    dynamic_indices: Vec<u32>,
+    ui_vertices: Vec<UiVertex>,
+    camera_target: Vec3,
+    size: (u32, u32),
+    vsync: bool,
+}
+
+impl Renderer {
+    /// Creates a native wgpu surface, preferring the default high-performance adapter.
+    pub async fn new(window: Arc<Window>) -> Result<Self> {
+        let size = window.inner_size();
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let surface = instance
+            .create_surface(window.clone())
+            .context("creating the native window surface")?;
+        let adapter = match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(&surface),
+                force_fallback_adapter: false,
+            })
+            .await
+        {
+            Ok(adapter) => adapter,
+            Err(primary_error) => {
+                log::warn!("preferred graphics adapter unavailable ({primary_error}); trying fallback adapter");
+                instance
+                    .request_adapter(&wgpu::RequestAdapterOptions {
+                        power_preference: wgpu::PowerPreference::LowPower,
+                        compatible_surface: Some(&surface),
+                        force_fallback_adapter: true,
+                    })
+                    .await
+                    .context("no compatible graphics or fallback/WARP adapter was found")?
+            }
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("procedural-football-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::default(),
+                experimental_features: wgpu::ExperimentalFeatures::disabled(),
+                memory_hints: wgpu::MemoryHints::Performance,
+                trace: wgpu::Trace::Off,
+            })
+            .await
+            .context("requesting a graphics device")?;
+        let capabilities = surface.get_capabilities(&adapter);
+        let format = capabilities
+            .formats
+            .iter()
+            .copied()
+            .find(|format| !format.is_srgb())
+            .or_else(|| capabilities.formats.first().copied())
+            .ok_or_else(|| anyhow!("surface reports no usable color formats"))?;
+        let present_mode = choose_present_mode(&capabilities, true);
+        let alpha_mode = capabilities
+            .alpha_modes
+            .first()
+            .copied()
+            .ok_or_else(|| anyhow!("surface reports no alpha modes"))?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode,
+            desired_maximum_frame_latency: 2,
+            alpha_mode,
+            view_formats: vec![],
+        };
+        surface.configure(&device, &config);
+
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("camera-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera-uniform"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let camera_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("camera-bind-group"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buffer.as_entire_binding(),
+            }],
+        });
+        let ui_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ui-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let ui_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui-viewport-uniform"),
+            size: std::mem::size_of::<UiUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ui_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui-bind-group"),
+            layout: &ui_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: ui_buffer.as_entire_binding(),
+            }],
+        });
+
+        let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("generated-world-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into()),
+        });
+        let ui_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("generated-ui-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("ui.wgsl").into()),
+        });
+        let world_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("world-pipeline-layout"),
+            bind_group_layouts: &[&camera_layout],
+            push_constant_ranges: &[],
+        });
+        let ui_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ui-pipeline-layout"),
+            bind_group_layouts: &[&ui_layout],
+            push_constant_ranges: &[],
+        });
+        let world_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("stadium-world-pipeline"),
+            layout: Some(&world_layout),
+            vertex: wgpu::VertexState {
+                module: &world_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &WORLD_ATTRIBUTES,
+                }],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &world_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+        let ui_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("pixel-hud-pipeline"),
+            layout: Some(&ui_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &ui_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<UiVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &UI_ATTRIBUTES,
+                }],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: SAMPLE_COUNT,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &ui_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview: None,
+            cache: None,
+        });
+
+        let static_mesh = build_static_mesh()?;
+        static_mesh.validate().map_err(anyhow::Error::msg)?;
+        let static_vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("procedural-stadium-vertices"),
+            contents: bytemuck::cast_slice(&static_mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let static_index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("procedural-stadium-indices"),
+            contents: bytemuck::cast_slice(&static_mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let player_models = [
+            modelgen::football_player(PlayerColors {
+                skin: [0.69, 0.44, 0.30, 1.0],
+                shirt: [0.82, 0.07, 0.045, 1.0],
+                shorts: [0.09, 0.13, 0.68, 1.0],
+                socks: [0.91, 0.89, 0.78, 1.0],
+                boots: [0.035, 0.04, 0.05, 1.0],
+            }),
+            modelgen::football_player(PlayerColors {
+                skin: [0.72, 0.49, 0.35, 1.0],
+                shirt: [0.93, 0.76, 0.06, 1.0],
+                shorts: [0.11, 0.11, 0.10, 1.0],
+                socks: [0.93, 0.76, 0.06, 1.0],
+                boots: [0.035, 0.04, 0.05, 1.0],
+            }),
+            modelgen::football_player(PlayerColors {
+                skin: [0.55, 0.34, 0.22, 1.0],
+                shirt: [0.035, 0.58, 0.79, 1.0],
+                shorts: [0.035, 0.12, 0.36, 1.0],
+                socks: [0.88, 0.90, 0.91, 1.0],
+                boots: [0.035, 0.04, 0.05, 1.0],
+            }),
+            modelgen::football_player(PlayerColors {
+                skin: [0.63, 0.40, 0.27, 1.0],
+                shirt: [0.12, 0.74, 0.31, 1.0],
+                shorts: [0.05, 0.24, 0.12, 1.0],
+                socks: [0.12, 0.74, 0.31, 1.0],
+                boots: [0.035, 0.04, 0.05, 1.0],
+            }),
+        ];
+        let ball_model = football_ball(0.11, [0.95, 0.94, 0.86, 1.0], [0.055, 0.06, 0.08, 1.0]);
+        let marker_model = box_mesh(Vec3::new(1.05, 0.035, 1.05), [0.95, 0.77, 0.05, 1.0]);
+        let (msaa_texture, msaa_view, depth_texture, depth_view) = create_targets(&device, &config);
+        let dynamic_vertex = create_sized_buffer(
+            &device,
+            "dynamic-world-vertices",
+            4_000_000,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
+        let dynamic_index = create_sized_buffer(
+            &device,
+            "dynamic-world-indices",
+            1_500_000,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        );
+        let ui_vertex = create_sized_buffer(
+            &device,
+            "hud-vertices",
+            2_000_000,
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        );
+        let ui_index = create_sized_buffer(
+            &device,
+            "hud-indices",
+            1_000_000,
+            wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        );
+
+        Ok(Self {
+            surface,
+            device,
+            queue,
+            config,
+            adapter,
+            world_pipeline,
+            ui_pipeline,
+            camera_buffer,
+            camera_bind_group,
+            ui_buffer,
+            ui_bind_group,
+            static_vertex,
+            static_index,
+            static_index_count: static_mesh.indices.len() as u32,
+            dynamic_vertex,
+            dynamic_index,
+            ui_vertex,
+            ui_index,
+            msaa_texture,
+            msaa_view,
+            depth_texture,
+            depth_view,
+            player_models,
+            ball_model,
+            marker_model,
+            dynamic_vertices: Vec::with_capacity(32_000),
+            dynamic_indices: Vec::with_capacity(120_000),
+            ui_vertices: Vec::with_capacity(50_000),
+            camera_target: Vec3::ZERO,
+            size: (size.width.max(1), size.height.max(1)),
+            vsync: true,
+        })
+    }
+
+    /// Reconfigures the surface and depth/MSAA targets after a resize or lost surface.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        self.size = (width, height);
+        self.config.width = width;
+        self.config.height = height;
+        self.surface.configure(&self.device, &self.config);
+        let (msaa_texture, msaa_view, depth_texture, depth_view) =
+            create_targets(&self.device, &self.config);
+        self.msaa_texture = msaa_texture;
+        self.msaa_view = msaa_view;
+        self.depth_texture = depth_texture;
+        self.depth_view = depth_view;
+    }
+
+    /// Reconfigures a temporarily lost or outdated surface without changing its size.
+    pub fn reconfigure(&mut self) {
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Sets FIFO vsync when enabled and the fastest supported immediate mode otherwise.
+    pub fn set_vsync(&mut self, enabled: bool) {
+        let capabilities = self.surface.get_capabilities(&self.adapter);
+        self.config.present_mode = choose_present_mode(&capabilities, enabled);
+        self.vsync = enabled;
+        self.surface.configure(&self.device, &self.config);
+    }
+
+    /// Returns the current vsync state.
+    pub fn vsync(&self) -> bool {
+        self.vsync
+    }
+
+    /// Draws the stadium and match state, then resolves 4× MSAA to the native surface.
+    pub fn render(
+        &mut self,
+        scene: &FrameScene<'_>,
+        canvas: &UiCanvas,
+    ) -> std::result::Result<RenderStats, wgpu::SurfaceError> {
+        self.update_dynamic_geometry(scene);
+        let projection = Mat4::perspective_rh(
+            43.0_f32.to_radians(),
+            self.size.0 as f32 / self.size.1.max(1) as f32,
+            0.1,
+            320.0,
+        );
+        let desired_target = Vec3::new(
+            scene.ball_position.x * 0.24,
+            0.0,
+            scene.ball_position.y * 0.18,
+        );
+        self.camera_target = self.camera_target.lerp(desired_target, 0.045);
+        let eye = self.camera_target + Vec3::new(0.0, 93.0, 76.0);
+        let view = Mat4::look_at_rh(eye, self.camera_target, Vec3::Y);
+        let camera = CameraUniform {
+            view_proj: (projection * view).to_cols_array_2d(),
+        };
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
+        let ui = UiUniform {
+            viewport: [self.size.0 as f32, self.size.1 as f32, 0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.ui_buffer, 0, bytemuck::bytes_of(&ui));
+        self.ui_vertices.clear();
+        self.ui_vertices.extend_from_slice(&canvas.vertices);
+
+        if !self.dynamic_vertices.is_empty() {
+            self.queue.write_buffer(
+                &self.dynamic_vertex,
+                0,
+                bytemuck::cast_slice(&self.dynamic_vertices),
+            );
+            self.queue.write_buffer(
+                &self.dynamic_index,
+                0,
+                bytemuck::cast_slice(&self.dynamic_indices),
+            );
+        }
+        if !self.ui_vertices.is_empty() {
+            self.queue
+                .write_buffer(&self.ui_vertex, 0, bytemuck::cast_slice(&self.ui_vertices));
+            self.queue
+                .write_buffer(&self.ui_index, 0, bytemuck::cast_slice(&canvas.indices));
+        }
+
+        let output = self.surface.get_current_texture()?;
+        let surface_view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("football-frame-encoder"),
+            });
+        {
+            let color_attachment = Some(wgpu::RenderPassColorAttachment {
+                view: &self.msaa_view,
+                depth_slice: None,
+                resolve_target: Some(&surface_view),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.36,
+                        g: 0.58,
+                        b: 0.75,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("football-world-and-hud"),
+                color_attachments: &[color_attachment],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.world_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.static_vertex.slice(..));
+            pass.set_index_buffer(self.static_index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.static_index_count, 0, 0..1);
+            let mut draw_calls = 1;
+            if !self.dynamic_indices.is_empty() {
+                pass.set_vertex_buffer(0, self.dynamic_vertex.slice(..));
+                pass.set_index_buffer(self.dynamic_index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.dynamic_indices.len() as u32, 0, 0..1);
+                draw_calls += 1;
+            }
+            if !self.ui_vertices.is_empty() && !canvas.indices.is_empty() {
+                pass.set_pipeline(&self.ui_pipeline);
+                pass.set_bind_group(0, &self.ui_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.ui_vertex.slice(..));
+                pass.set_index_buffer(self.ui_index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..canvas.indices.len() as u32, 0, 0..1);
+                draw_calls += 1;
+            }
+            let triangles = (self.static_index_count as usize
+                + self.dynamic_indices.len()
+                + canvas.indices.len())
+                / 3;
+            drop(pass);
+            self.queue.submit(Some(encoder.finish()));
+            output.present();
+            Ok(RenderStats {
+                draw_calls,
+                triangles: triangles.min(u32::MAX as usize) as u32,
+            })
+        }
+    }
+
+    /// Renders the current scene to an offscreen PNG using the same 4× MSAA pipeline.
+    pub fn screenshot_png(
+        &mut self,
+        scene: &FrameScene<'_>,
+        canvas: &UiCanvas,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> Result<()> {
+        let width = width.clamp(320, 3840);
+        let height = height.clamp(240, 2160);
+        self.update_dynamic_geometry(scene);
+        let target = Vec3::new(
+            scene.ball_position.x * 0.24,
+            0.0,
+            scene.ball_position.y * 0.18,
+        );
+        self.camera_target = self.camera_target.lerp(target, 0.25);
+        let projection = Mat4::perspective_rh(
+            43.0_f32.to_radians(),
+            width as f32 / height as f32,
+            0.1,
+            320.0,
+        );
+        let eye = self.camera_target + Vec3::new(0.0, 93.0, 76.0);
+        let camera = CameraUniform {
+            view_proj: (projection * Mat4::look_at_rh(eye, self.camera_target, Vec3::Y))
+                .to_cols_array_2d(),
+        };
+        self.queue
+            .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
+        let ui = UiUniform {
+            viewport: [width as f32, height as f32, 0.0, 0.0],
+        };
+        self.queue
+            .write_buffer(&self.ui_buffer, 0, bytemuck::bytes_of(&ui));
+        self.ui_vertices.clear();
+        self.ui_vertices.extend_from_slice(&canvas.vertices);
+        if !self.dynamic_vertices.is_empty() {
+            self.queue.write_buffer(
+                &self.dynamic_vertex,
+                0,
+                bytemuck::cast_slice(&self.dynamic_vertices),
+            );
+            self.queue.write_buffer(
+                &self.dynamic_index,
+                0,
+                bytemuck::cast_slice(&self.dynamic_indices),
+            );
+        }
+        if !self.ui_vertices.is_empty() {
+            self.queue
+                .write_buffer(&self.ui_vertex, 0, bytemuck::cast_slice(&self.ui_vertices));
+            self.queue
+                .write_buffer(&self.ui_index, 0, bytemuck::cast_slice(&canvas.indices));
+        }
+
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let resolved = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screenshot-resolve-target"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let resolved_view = resolved.create_view(&wgpu::TextureViewDescriptor::default());
+        let msaa = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screenshot-4x-msaa"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: SAMPLE_COUNT,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.config.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let msaa_view = msaa.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("screenshot-depth"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: SAMPLE_COUNT,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("offscreen-screenshot-encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offscreen-screenshot-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa_view,
+                    depth_slice: None,
+                    resolve_target: Some(&resolved_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.36,
+                            g: 0.58,
+                            b: 0.75,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(&self.world_pipeline);
+            pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_vertex_buffer(0, self.static_vertex.slice(..));
+            pass.set_index_buffer(self.static_index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.static_index_count, 0, 0..1);
+            if !self.dynamic_indices.is_empty() {
+                pass.set_vertex_buffer(0, self.dynamic_vertex.slice(..));
+                pass.set_index_buffer(self.dynamic_index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.dynamic_indices.len() as u32, 0, 0..1);
+            }
+            if !self.ui_vertices.is_empty() && !canvas.indices.is_empty() {
+                pass.set_pipeline(&self.ui_pipeline);
+                pass.set_bind_group(0, &self.ui_bind_group, &[]);
+                pass.set_vertex_buffer(0, self.ui_vertex.slice(..));
+                pass.set_index_buffer(self.ui_index.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..canvas.indices.len() as u32, 0, 0..1);
+            }
+        }
+        let unpadded_bytes_per_row = width
+            .checked_mul(4)
+            .context("screenshot row size overflow")?;
+        let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bytes_per_row = unpadded_bytes_per_row.div_ceil(alignment) * alignment;
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("screenshot-readback-buffer"),
+            size: u64::from(padded_bytes_per_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &resolved,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bytes_per_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            extent,
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .context("waiting for offscreen GPU readback")?;
+        receiver
+            .recv()
+            .context("receiving screenshot map result")?
+            .context("mapping screenshot readback buffer")?;
+        let mapped = slice.get_mapped_range();
+        let output_len = (unpadded_bytes_per_row as usize)
+            .checked_mul(height as usize)
+            .context("screenshot pixel size overflow")?;
+        let mut pixels = Vec::with_capacity(output_len);
+        for row in 0..height as usize {
+            let start = row * padded_bytes_per_row as usize;
+            pixels.extend_from_slice(&mapped[start..start + unpadded_bytes_per_row as usize]);
+        }
+        if matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        ) {
+            for pixel in pixels.chunks_exact_mut(4) {
+                pixel.swap(0, 2);
+            }
+        }
+        drop(mapped);
+        readback.unmap();
+        let file = File::create(path)
+            .with_context(|| format!("creating screenshot {}", path.display()))?;
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().context("writing PNG header")?;
+        writer
+            .write_image_data(&pixels)
+            .context("writing screenshot pixels")?;
+        Ok(())
+    }
+
+    fn update_dynamic_geometry(&mut self, scene: &FrameScene<'_>) {
+        self.dynamic_vertices.clear();
+        self.dynamic_indices.clear();
+        for player in scene.players {
+            let model_index = match (player.team.min(1), player.goalkeeper) {
+                (0, false) => 0,
+                (0, true) => 1,
+                (_, false) => 2,
+                (_, true) => 3,
+            };
+            if player.controlled {
+                let marker_transform =
+                    Mat4::from_translation(Vec3::new(player.position.x, 0.025, player.position.y));
+                append_mesh(
+                    &self.marker_model,
+                    marker_transform,
+                    &mut self.dynamic_vertices,
+                    &mut self.dynamic_indices,
+                );
+            }
+            let bob = gait(player.velocity.length(), scene.time, 1.3).0;
+            let yaw = player.velocity.x.atan2(player.velocity.y);
+            let transform =
+                Mat4::from_translation(Vec3::new(player.position.x, bob, player.position.y))
+                    * Mat4::from_rotation_y(yaw);
+            append_mesh(
+                &self.player_models[model_index],
+                transform,
+                &mut self.dynamic_vertices,
+                &mut self.dynamic_indices,
+            );
+        }
+        let ball_position = scene.ball_position;
+        let ball_transform =
+            Mat4::from_translation(Vec3::new(ball_position.x, ball_position.z, ball_position.y))
+                * Mat4::from_rotation_y(scene.time * 1.1);
+        append_mesh(
+            &self.ball_model,
+            ball_transform,
+            &mut self.dynamic_vertices,
+            &mut self.dynamic_indices,
+        );
+    }
+}
+
+fn choose_present_mode(capabilities: &wgpu::SurfaceCapabilities, vsync: bool) -> wgpu::PresentMode {
+    if vsync
+        || !capabilities
+            .present_modes
+            .contains(&wgpu::PresentMode::Immediate)
+    {
+        wgpu::PresentMode::Fifo
+    } else {
+        wgpu::PresentMode::Immediate
+    }
+}
+
+fn create_targets(
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> (
+    wgpu::Texture,
+    wgpu::TextureView,
+    wgpu::Texture,
+    wgpu::TextureView,
+) {
+    let size = wgpu::Extent3d {
+        width: config.width.max(1),
+        height: config.height.max(1),
+        depth_or_array_layers: 1,
+    };
+    let msaa = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("4x-msaa-color-target"),
+        size,
+        mip_level_count: 1,
+        sample_count: SAMPLE_COUNT,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let msaa_view = msaa.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("depth-buffer"),
+        size,
+        mip_level_count: 1,
+        sample_count: SAMPLE_COUNT,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
+    (msaa, msaa_view, depth, depth_view)
+}
+
+fn create_sized_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
+}
+
+fn append_mesh(mesh: &Mesh, transform: Mat4, vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>) {
+    let base = vertices.len() as u32;
+    let normal_matrix = transform;
+    vertices.extend(mesh.vertices.iter().map(|vertex| {
+        let position = transform.transform_point3(vertex.position_vec3());
+        let normal = normal_matrix
+            .transform_vector3(vertex.normal_vec3())
+            .normalize_or_zero();
+        Vertex::new(position, normal, vertex.color)
+    }));
+    indices.extend(mesh.indices.iter().map(|index| base + *index));
+}
+
+fn merge_mesh(output: &mut Mesh, source: &Mesh) -> Result<()> {
+    output.merge(source).map_err(anyhow::Error::msg)
+}
+
+fn add_translated_box(output: &mut Mesh, center: Vec3, size: Vec3, color: [f32; 4]) -> Result<()> {
+    let mut cube = box_mesh(size, color);
+    cube.transform(Mat4::from_translation(center));
+    merge_mesh(output, &cube)
+}
+
+fn build_static_mesh() -> Result<Mesh> {
+    let mut mesh = football_pitch(PitchConfig::default());
+    let grass_bands = 10;
+    for band in 0..grass_bands {
+        if band % 2 == 0 {
+            let width = 68.0 / grass_bands as f32;
+            add_translated_box(
+                &mut mesh,
+                Vec3::new(0.0, 0.002, -34.0 + (band as f32 + 0.5) * width),
+                Vec3::new(105.0, 0.003, width),
+                [0.09, 0.42, 0.14, 1.0],
+            )?;
+        }
+    }
+    for sign in [-1.0_f32, 1.0] {
+        let mut goal = regulation_goal(2.2, 0.06, [0.91, 0.91, 0.86, 1.0]);
+        goal.transform(
+            Mat4::from_translation(Vec3::new(sign * 53.6, 0.0, 0.0))
+                * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        );
+        merge_mesh(&mut mesh, &goal)?;
+        // A fine rear net grid is generated as line ribbons rather than imported cloth.
+        let goal_x = sign * 54.7;
+        let net_color = [0.70, 0.75, 0.72, 1.0];
+        for column in 0..=10 {
+            let z = -3.66 + column as f32 * 0.732;
+            modelgen::line(
+                &mut mesh,
+                Vec3::new(goal_x, 0.0, z),
+                Vec3::new(goal_x, 2.44, z),
+                0.018,
+                Vec3::X,
+                net_color,
+            );
+        }
+        for row in 0..=4 {
+            let y = row as f32 * (2.44 / 4.0);
+            modelgen::line(
+                &mut mesh,
+                Vec3::new(goal_x, y, -3.66),
+                Vec3::new(goal_x, y, 3.66),
+                0.018,
+                Vec3::X,
+                net_color,
+            );
+        }
+    }
+    let stands = stadium_shell(115.0, 78.0, 11.0, 8.0, [0.18, 0.22, 0.28, 1.0]);
+    merge_mesh(&mut mesh, &stands)?;
+    add_generated_crowd(&mut mesh)?;
+    // Four procedural floodlight towers with visible lamp bars.
+    for x_sign in [-1.0_f32, 1.0] {
+        for z_sign in [-1.0_f32, 1.0] {
+            let x = x_sign * 66.0;
+            let z = z_sign * 48.0;
+            add_translated_box(
+                &mut mesh,
+                Vec3::new(x, 10.0, z),
+                Vec3::new(0.48, 20.0, 0.48),
+                [0.24, 0.27, 0.31, 1.0],
+            )?;
+            add_translated_box(
+                &mut mesh,
+                Vec3::new(x, 19.5, z),
+                Vec3::new(3.5, 0.45, 1.1),
+                [0.96, 0.91, 0.69, 1.0],
+            )?;
+        }
+    }
+    Ok(mesh)
+}
+
+fn add_generated_crowd(mesh: &mut Mesh) -> Result<()> {
+    let palette = [
+        [0.79, 0.17, 0.11, 1.0],
+        [0.10, 0.31, 0.68, 1.0],
+        [0.87, 0.78, 0.29, 1.0],
+        [0.80, 0.83, 0.81, 1.0],
+        [0.11, 0.53, 0.34, 1.0],
+        [0.49, 0.26, 0.58, 1.0],
+    ];
+    let mut serial = 0_u32;
+    for row in 0..4 {
+        let height = 1.65 + row as f32 * 1.35;
+        let z_offset = 39.8 + row as f32 * 0.45;
+        for column in 0..150 {
+            let x = -54.0 + column as f32 * 0.73;
+            for side in [-1.0_f32, 1.0] {
+                let color_id = ((serial.wrapping_mul(1_664_525).wrapping_add(1_013_904_223) >> 27)
+                    % palette.len() as u32) as usize;
+                let color = palette[color_id];
+                serial = serial.wrapping_add(1);
+                add_translated_box(
+                    mesh,
+                    Vec3::new(x, height, side * z_offset),
+                    Vec3::new(0.31, 0.47, 0.30),
+                    color,
+                )?;
+            }
+        }
+        let x_offset = 58.0 + row as f32 * 0.42;
+        for column in 0..98 {
+            let z = -35.0 + column as f32 * 0.72;
+            for side in [-1.0_f32, 1.0] {
+                let color_id = ((serial
+                    .wrapping_mul(2_246_822_519)
+                    .wrapping_add(3_266_489_917)
+                    >> 27)
+                    % palette.len() as u32) as usize;
+                let color = palette[color_id];
+                serial = serial.wrapping_add(1);
+                add_translated_box(
+                    mesh,
+                    Vec3::new(side * x_offset, height, z),
+                    Vec3::new(0.30, 0.47, 0.30),
+                    color,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_stadium_has_valid_geometry_and_expected_bounds() {
+        let stadium = build_static_mesh().expect("procedural stadium");
+        stadium.validate().expect("valid indices and vertices");
+        let bounds = stadium.bounds().expect("non-empty stadium");
+        assert!(bounds.min.x < -60.0 && bounds.max.x > 60.0);
+        assert!(bounds.max.y > 18.0);
+        assert!(stadium.indices.len() > 70_000);
+    }
+
+    #[test]
+    fn every_team_mesh_is_valid_and_the_ball_is_small() {
+        let models = [
+            modelgen::football_player(PlayerColors::default()),
+            modelgen::football_player(PlayerColors {
+                shirt: [0.9, 0.2, 0.1, 1.0],
+                ..PlayerColors::default()
+            }),
+        ];
+        for model in models {
+            model.validate().expect("player mesh");
+        }
+        let ball = football_ball(0.11, [1.0; 4], [0.0, 0.0, 0.0, 1.0]);
+        let bounds = ball.bounds().expect("ball mesh");
+        assert!(bounds.max.x - bounds.min.x < 0.23);
+    }
+}

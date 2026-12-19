@@ -1,0 +1,19 @@
+[package]
+name = "render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.97"
+description = "Low-level wgpu renderer for procedural football geometry"
+
+[dependencies]
+anim = { path = "../anim" }
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+log.workspace = true
+modelgen = { path = "../modelgen" }
+png.workspace = true
+ui = { path = "../ui" }
+wgpu.workspace = true
+winit.workspace = true

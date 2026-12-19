@@ -1,0 +1,10 @@
+[package]
+name = "sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.97"
+description = "Deterministic fixed-step football match simulation"
+
+[dependencies]
+glam.workspace = true

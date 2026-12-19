@@ -1,0 +1,10 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.97"
+description = "Minimal procedural 2D HUD primitives and pixel glyphs"
+
+[dependencies]
+bytemuck.workspace = true

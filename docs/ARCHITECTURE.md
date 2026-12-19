@@ -1,0 +1,33 @@
+# Architecture
+
+## Project shape
+
+The application is a native Rust desktop executable. `winit` owns the OS window and event loop; `wgpu` submits custom WGSL render passes. No game engine, browser, WebView, ECS or scene-graph framework is used. Procedural geometry and all game logic live in this repository.
+
+| Crate | Responsibility |
+| --- | --- |
+| `modelgen` | CPU-side mesh primitives, football pitch/stadium pieces, player/ball geometry, bounds and mesh validation. |
+| `sim` | Deterministic fixed-step match state, teams, player movement, ball behavior, scoring and basic AI. |
+| `anim` | Small custom animation primitives, interpolation/blending helpers, gait and analytic two-bone IK utilities. |
+| `render` | Native surface/device setup, WGSL pipelines, procedural stadium/player/ball draw data, HUD pass and offscreen PNG readback. |
+| `ui` | Resolution-aware batched rectangles, generated pixel glyphs and indexed 2D HUD geometry. |
+| `audio` | Synthesized effect samples and optional Windows audio output; the absence of an audio device is non-fatal. |
+| `football` | CLI, settings, panic logging, event loop, keyboard input, fixed-step scheduling and integration of the crates. |
+
+## Runtime flow
+
+The game initializes settings and a seeded match, then creates a native `winit` window and a `wgpu` surface/device. Input is collected from physical keyboard keys. Each rendered frame advances the match using an accumulator at a fixed 120 Hz step, updates generated player/HUD data, and submits a world pass followed by batched HUD geometry. Vsync and borderless fullscreen can be toggled during play.
+
+The match simulator uses its own deterministic PCG32 generator and fixed-step input/state updates. Headless mode avoids creating a window or graphics device and runs the same simulation loop, which makes deterministic hashes and CI smoke tests repeatable. Screenshot mode creates a hidden native window, renders a single scene into an offscreen multisampled target, maps the image back to CPU memory, and encodes PNG bytes. Adapter selection first requests a high-performance compatible adapter and then asks for a fallback adapter (including WARP where exposed by the platform) if the preferred request fails.
+
+## Dependency policy
+
+Direct dependencies are limited to the specification’s low-level list: `winit`, `wgpu`, `pollster`, `glam`, `bytemuck`, `cpal` (Windows only), `serde`, `serde_json`, `log`, `env_logger`, `anyhow`, and `png` for screenshots. The entire workspace is pinned by `Cargo.lock`; every crate has `#![forbid(unsafe_code)]` where application code is defined. Transitive dependencies are locked, not vendored.
+
+## Windows packaging
+
+GitHub Actions targets `x86_64-pc-windows-msvc` on `windows-latest`. Desktop release builds use the default `hide-console` feature. CI uses a console-enabled executable for the 90-minute headless smoke test, then packages the hidden-console `football.exe` together with `README.md` and `LICENSE` in a ZIP. A tagged release also attaches a SHA-256 text file.
+
+## Deliberate current simplifications
+
+This is a prototype architecture, not a completed simulation or renderer. The renderer currently uses low-poly static/generated meshes and a simple following camera, not a full skinned-character pipeline, shadow map, multi-camera system or high-performance crowd instancing. The simulator currently covers a deliberately small subset of football rules. These features and their present state are listed in [known limitations](KNOWN_LIMITATIONS.md).

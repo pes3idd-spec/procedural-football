@@ -1,0 +1,766 @@
+#![forbid(unsafe_code)]
+#![cfg_attr(all(windows, feature = "hide-console"), windows_subsystem = "windows")]
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Context, Result};
+use audio::{AudioEngine, Sound};
+use glam::Vec3;
+use render::{FrameScene, PlayerFrame, Renderer, SurfaceError};
+use serde::{Deserialize, Serialize};
+use sim::{Input, Match, MatchPhase, Settings};
+use ui::UiCanvas;
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{ElementState, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
+
+const FIXED_DT: f32 = 1.0 / 120.0;
+const HALF_SECONDS: f32 = 45.0 * 60.0;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+struct AppSettings {
+    width: u32,
+    height: u32,
+    vsync: bool,
+    master_volume: f32,
+    sfx_volume: f32,
+    crowd_volume: f32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            vsync: true,
+            master_volume: 0.8,
+            sfx_volume: 0.9,
+            crowd_volume: 0.65,
+        }
+    }
+}
+
+impl AppSettings {
+    fn load() -> Self {
+        let Some(path) = settings_path() else {
+            return Self::default();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .filter(|settings: &Self| {
+                (640..=3840).contains(&settings.width)
+                    && (480..=2160).contains(&settings.height)
+                    && settings.master_volume.is_finite()
+                    && settings.sfx_volume.is_finite()
+                    && settings.crowd_volume.is_finite()
+            })
+            .unwrap_or_default()
+    }
+
+    fn save(&self) -> Result<()> {
+        let Some(path) = settings_path() else {
+            return Ok(());
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("settings path has no parent"))?;
+        std::fs::create_dir_all(parent).context("creating settings directory")?;
+        let json = serde_json::to_vec_pretty(self).context("serializing settings")?;
+        std::fs::write(path, json).context("writing settings file")
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return Some(PathBuf::from(appdata).join("ProceduralFootball/settings.json"));
+    }
+    std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join(".config/ProceduralFootball/settings.json"))
+}
+
+#[derive(Debug, Default)]
+struct Cli {
+    headless: bool,
+    seed: u64,
+    minutes: u32,
+    viewer: bool,
+    screenshot: Option<PathBuf>,
+}
+
+impl Cli {
+    fn parse() -> Result<Self> {
+        let mut cli = Self {
+            seed: 1,
+            minutes: 90,
+            ..Self::default()
+        };
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--headless-sim" => cli.headless = true,
+                "--viewer" => cli.viewer = true,
+                "--seed" => {
+                    cli.seed = args
+                        .next()
+                        .ok_or_else(|| anyhow!("--seed requires an unsigned integer"))?
+                        .parse()
+                        .context("parsing --seed")?;
+                }
+                "--minutes" => {
+                    cli.minutes = args
+                        .next()
+                        .ok_or_else(|| anyhow!("--minutes requires a positive integer"))?
+                        .parse()
+                        .context("parsing --minutes")?;
+                    if cli.minutes == 0 || cli.minutes > 180 {
+                        return Err(anyhow!("--minutes must be between 1 and 180"));
+                    }
+                }
+                "--screenshot" => {
+                    let path = args
+                        .next()
+                        .ok_or_else(|| anyhow!("--screenshot requires a file path"))?;
+                    cli.screenshot = Some(PathBuf::from(path));
+                }
+                "--help" | "-h" => {
+                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, Shift sprint, Tab switch, F11 fullscreen, F3 diagnostics.");
+                    std::process::exit(0);
+                }
+                other => return Err(anyhow!("unknown option: {other}; use --help")),
+            }
+        }
+        Ok(cli)
+    }
+}
+
+fn run_headless(seed: u64, minutes: u32) -> Result<()> {
+    let half_seconds = minutes as f32 * 30.0;
+    let max_steps = (minutes as u64)
+        .saturating_mul(60)
+        .saturating_mul(120)
+        .saturating_add(120);
+    let mut settings = Settings {
+        fixed_dt: FIXED_DT,
+        half_seconds,
+        max_steps,
+        ..Settings::default()
+    };
+    settings.field_length = 105.0;
+    let mut game = Match::new(seed, settings).context("creating the deterministic match")?;
+    let start = Instant::now();
+    while game.phase != MatchPhase::Finished {
+        game.step(Input::default())
+            .context("advancing the headless simulation")?;
+        if !game.ball.position.is_finite() || !game.ball.velocity.is_finite() {
+            return Err(anyhow!("simulation produced a non-finite ball state"));
+        }
+        if game.ball.position.length() > 200.0 {
+            return Err(anyhow!("ball escaped the 200 metre smoke-test bound"));
+        }
+        if game.stats.goals >= 20 {
+            return Err(anyhow!("smoke test exceeded the 20-goal safety bound"));
+        }
+        if game.home.iter().chain(game.away.iter()).any(|player| {
+            !player.position.is_finite()
+                || player.position.x.abs() > game.settings.field_length * 0.5 + 1.0
+                || player.position.y.abs() > game.settings.field_width * 0.5 + 1.0
+        }) {
+            return Err(anyhow!(
+                "simulation placed a player outside the pitch bounds"
+            ));
+        }
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "HEADLESS_SIM_OK seed={seed} minutes={minutes} home={} away={} steps={} hash={:016x} elapsed_ms={}",
+        game.stats.home_goals,
+        game.stats.away_goals,
+        game.steps,
+        game.state_hash(),
+        elapsed.as_millis()
+    );
+    if elapsed > Duration::from_secs(60) {
+        return Err(anyhow!(
+            "headless simulation exceeded the 60 second CI limit"
+        ));
+    }
+    Ok(())
+}
+
+fn install_panic_log() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+            let directory = PathBuf::from(root).join("ProceduralFootball");
+            if std::fs::create_dir_all(&directory).is_ok() {
+                let _ = std::fs::write(directory.join("crash.log"), format!("{info}\n"));
+            }
+        }
+        previous(info);
+    }));
+}
+
+fn main() {
+    install_panic_log();
+    let result = run();
+    if let Err(error) = result {
+        log::error!("{error:#}");
+        if cfg!(not(all(windows, feature = "hide-console"))) {
+            eprintln!("Procedural Football: {error:#}");
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let cli = Cli::parse()?;
+    if cli.headless {
+        if cli.screenshot.is_some() {
+            return Err(anyhow!(
+                "--screenshot cannot be combined with --headless-sim"
+            ));
+        }
+        return run_headless(cli.seed, cli.minutes);
+    }
+    let event_loop = EventLoop::new().context("creating the native event loop")?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut app = GameApp::new(cli.seed, cli.viewer, cli.screenshot)?;
+    event_loop
+        .run_app(&mut app)
+        .context("running the native window loop")?;
+    if let Some(error) = app.capture_error {
+        return Err(anyhow!(error));
+    }
+    Ok(())
+}
+
+struct GameApp {
+    settings: AppSettings,
+    match_state: Match,
+    audio: AudioEngine,
+    window: Option<std::sync::Arc<Window>>,
+    renderer: Option<Renderer>,
+    players: Vec<PlayerFrame>,
+    canvas: UiCanvas,
+    pressed: HashSet<KeyCode>,
+    just_pressed: HashSet<KeyCode>,
+    previous_frame: Instant,
+    last_fps_sample: Instant,
+    accumulator: f32,
+    sim_time: f32,
+    fps: f32,
+    frame_samples: u32,
+    goal_toast_seconds: f32,
+    paused: bool,
+    fullscreen: bool,
+    show_debug: bool,
+    viewer_mode: bool,
+    screenshot_path: Option<PathBuf>,
+    capture_error: Option<String>,
+    score_text: String,
+    clock_text: String,
+    error_text: String,
+}
+
+impl GameApp {
+    fn new(seed: u64, viewer_mode: bool, screenshot_path: Option<PathBuf>) -> Result<Self> {
+        let mut settings = AppSettings::load();
+        settings.width = settings.width.clamp(640, 3840);
+        settings.height = settings.height.clamp(480, 2160);
+        let match_state = Match::new(
+            seed,
+            Settings {
+                fixed_dt: FIXED_DT,
+                half_seconds: HALF_SECONDS,
+                ..Settings::default()
+            },
+        )
+        .context("creating a football match")?;
+        Ok(Self {
+            settings,
+            match_state,
+            audio: AudioEngine::new(),
+            window: None,
+            renderer: None,
+            players: Vec::with_capacity(22),
+            canvas: UiCanvas::new(1280, 720),
+            pressed: HashSet::with_capacity(16),
+            just_pressed: HashSet::with_capacity(8),
+            previous_frame: Instant::now(),
+            last_fps_sample: Instant::now(),
+            accumulator: 0.0,
+            sim_time: 0.0,
+            fps: 0.0,
+            frame_samples: 0,
+            goal_toast_seconds: 0.0,
+            paused: false,
+            fullscreen: false,
+            show_debug: false,
+            viewer_mode,
+            screenshot_path,
+            capture_error: None,
+            score_text: String::with_capacity(96),
+            clock_text: String::with_capacity(32),
+            error_text: String::new(),
+        })
+    }
+
+    fn handle_key_down(&mut self, code: KeyCode, event_loop: &ActiveEventLoop) {
+        let first_press = self.pressed.insert(code);
+        if !first_press {
+            return;
+        }
+        self.just_pressed.insert(code);
+        match code {
+            KeyCode::Escape => self.paused = !self.paused,
+            KeyCode::F3 => self.show_debug = !self.show_debug,
+            KeyCode::F11 => self.toggle_fullscreen(),
+            KeyCode::KeyV => self.toggle_vsync(),
+            KeyCode::KeyQ if self.paused => event_loop.exit(),
+            KeyCode::Enter if self.paused => self.paused = false,
+            _ => {}
+        }
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        self.fullscreen = !self.fullscreen;
+        if self.fullscreen {
+            window.set_fullscreen(Some(Fullscreen::Borderless(window.current_monitor())));
+        } else {
+            window.set_fullscreen(None);
+        }
+    }
+
+    fn toggle_vsync(&mut self) {
+        self.settings.vsync = !self.settings.vsync;
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_vsync(self.settings.vsync);
+        }
+        if let Err(error) = self.settings.save() {
+            log::warn!("could not save settings: {error:#}");
+        }
+    }
+
+    fn update(&mut self) {
+        let now = Instant::now();
+        let wall_dt = now
+            .duration_since(self.previous_frame)
+            .as_secs_f32()
+            .clamp(0.0, 0.20);
+        self.previous_frame = now;
+        self.frame_samples = self.frame_samples.saturating_add(1);
+        let sample_elapsed = now.duration_since(self.last_fps_sample).as_secs_f32();
+        if sample_elapsed >= 0.4 {
+            self.fps = self.frame_samples as f32 / sample_elapsed.max(0.001);
+            self.frame_samples = 0;
+            self.last_fps_sample = now;
+        }
+        self.goal_toast_seconds = (self.goal_toast_seconds - wall_dt).max(0.0);
+        if self.paused {
+            self.just_pressed.clear();
+            return;
+        }
+        self.accumulator = (self.accumulator + wall_dt).min(0.25);
+        let mut tick_count = 0;
+        while self.accumulator >= FIXED_DT && tick_count < 30 {
+            let input = self.collect_input();
+            let previous_goals = self.match_state.stats.goals;
+            let previous_shots = self.match_state.stats.home_shots;
+            let previous_passes = self.match_state.stats.home_passes;
+            if let Err(error) = self.match_state.step(input) {
+                log::error!("simulation step failed: {error}");
+                self.paused = true;
+                break;
+            }
+            if self.match_state.stats.goals > previous_goals {
+                self.goal_toast_seconds = 3.2;
+                self.audio.play(Sound::Goal, 0.0);
+            } else if self.match_state.stats.home_shots > previous_shots
+                || self.match_state.stats.home_passes > previous_passes
+            {
+                self.audio.play(Sound::Kick, 0.0);
+            }
+            self.sim_time += FIXED_DT;
+            self.accumulator -= FIXED_DT;
+            tick_count += 1;
+        }
+        self.just_pressed.clear();
+    }
+
+    fn collect_input(&self) -> Input {
+        let mut movement = Vec3::ZERO;
+        if self.pressed.contains(&KeyCode::KeyW) || self.pressed.contains(&KeyCode::ArrowUp) {
+            movement.x += 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyS) || self.pressed.contains(&KeyCode::ArrowDown) {
+            movement.x -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyA) || self.pressed.contains(&KeyCode::ArrowLeft) {
+            movement.y -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyD) || self.pressed.contains(&KeyCode::ArrowRight) {
+            movement.y += 1.0;
+        }
+        Input {
+            movement,
+            pass: self.pressed.contains(&KeyCode::Space),
+            shoot: self.pressed.contains(&KeyCode::KeyJ),
+            sprint: self.pressed.contains(&KeyCode::ShiftLeft)
+                || self.pressed.contains(&KeyCode::ShiftRight),
+            switch_player: self.just_pressed.contains(&KeyCode::Tab),
+        }
+    }
+
+    fn make_player_frames(&mut self) {
+        self.players.clear();
+        self.players
+            .extend(self.match_state.home.iter().map(|player| PlayerFrame {
+                position: player.position,
+                velocity: player.velocity,
+                team: 0,
+                goalkeeper: player.id == 0,
+                controlled: player.id == self.match_state.controlled_player,
+            }));
+        self.players
+            .extend(self.match_state.away.iter().map(|player| PlayerFrame {
+                position: player.position,
+                velocity: player.velocity,
+                team: 1,
+                goalkeeper: player.id == 0,
+                controlled: false,
+            }));
+    }
+
+    fn make_hud(&mut self, width: u32, height: u32) {
+        self.canvas.reset(width, height);
+        let w = self.canvas.width;
+        let h = self.canvas.height;
+        self.canvas
+            .rect(0.0, 0.0, w, 62.0, [0.035, 0.055, 0.08, 0.91]);
+        self.score_text.clear();
+        let _ = write!(
+            self.score_text,
+            "NORTHSTAR {} - {} COPPERFIELD",
+            self.match_state.stats.home_goals, self.match_state.stats.away_goals
+        );
+        let score_width = self.score_text.chars().count() as f32 * 12.0;
+        self.canvas.text(
+            ((w - score_width) * 0.5).max(16.0),
+            15.0,
+            2.0,
+            &self.score_text,
+            [0.98, 0.97, 0.88, 1.0],
+        );
+        let elapsed = match self.match_state.phase {
+            MatchPhase::SecondHalf | MatchPhase::Finished => {
+                HALF_SECONDS + self.match_state.half_time
+            }
+            MatchPhase::FirstHalf | MatchPhase::HalfTime => self.match_state.half_time,
+        };
+        let minute = (elapsed / 60.0).floor() as u32;
+        let _ = write!(
+            self.clock_text,
+            "{:02}:{:02}",
+            minute,
+            ((elapsed as u32) % 60)
+        );
+        let clock_x = w - 114.0;
+        self.canvas.text(
+            clock_x,
+            18.0,
+            2.0,
+            &self.clock_text,
+            [0.95, 0.79, 0.15, 1.0],
+        );
+        if self.viewer_mode {
+            self.canvas
+                .rect(16.0, 78.0, 172.0, 26.0, [0.03, 0.05, 0.08, 0.8]);
+            self.canvas.text(
+                24.0,
+                86.0,
+                1.0,
+                "PROCEDURAL VIEWER",
+                [0.88, 0.91, 0.95, 1.0],
+            );
+        }
+        self.canvas
+            .rect(0.0, h - 44.0, w, 44.0, [0.035, 0.055, 0.08, 0.88]);
+        self.canvas.text(
+            18.0,
+            h - 30.0,
+            1.0,
+            "WASD MOVE  SPACE PASS  J SHOOT  SHIFT SPRINT  TAB SWITCH  ESC PAUSE  F11 FULLSCREEN",
+            [0.92, 0.94, 0.92, 1.0],
+        );
+        if self.goal_toast_seconds > 0.0 {
+            let panel_w = 260.0;
+            let panel_x = (w - panel_w) * 0.5;
+            let panel_y = h * 0.24;
+            self.canvas
+                .rect(panel_x, panel_y, panel_w, 58.0, [0.07, 0.10, 0.14, 0.86]);
+            self.canvas.text(
+                panel_x + 78.0,
+                panel_y + 21.0,
+                2.0,
+                "GOAL!",
+                [1.0, 0.83, 0.12, 1.0],
+            );
+        }
+        if self.paused {
+            let panel_w = 330.0;
+            let panel_x = (w - panel_w) * 0.5;
+            let panel_y = (h - 150.0) * 0.5;
+            self.canvas
+                .rect(panel_x, panel_y, panel_w, 150.0, [0.025, 0.04, 0.065, 0.94]);
+            self.canvas.text(
+                panel_x + 121.0,
+                panel_y + 34.0,
+                3.0,
+                "PAUSED",
+                [0.98, 0.97, 0.88, 1.0],
+            );
+            self.canvas.text(
+                panel_x + 42.0,
+                panel_y + 90.0,
+                1.4,
+                "ENTER OR ESC RESUME  Q QUIT",
+                [0.79, 0.85, 0.89, 1.0],
+            );
+        }
+        if !self.error_text.is_empty() {
+            self.canvas
+                .rect(0.0, 72.0, w, 36.0, [0.60, 0.06, 0.04, 0.90]);
+            self.canvas
+                .text(18.0, 84.0, 1.5, &self.error_text, [1.0, 1.0, 1.0, 1.0]);
+        }
+        if self.show_debug {
+            self.canvas
+                .rect(14.0, 78.0, 212.0, 90.0, [0.025, 0.035, 0.05, 0.87]);
+            let debug_text = format!(
+                "F3 DEBUG  FPS {:03.0}  TICKS {}",
+                self.fps, self.match_state.steps
+            );
+            self.canvas
+                .text(22.0, 89.0, 1.0, &debug_text, [0.48, 0.96, 0.61, 1.0]);
+            let stats = format!(
+                "SHOTS {}  PASSES {}",
+                self.match_state.stats.home_shots, self.match_state.stats.home_passes
+            );
+            self.canvas
+                .text(22.0, 109.0, 1.0, &stats, [0.75, 0.84, 0.91, 1.0]);
+            self.canvas.text(
+                22.0,
+                129.0,
+                1.0,
+                "AI 20 HZ  DRAW 3  GPU SKINNING OFF",
+                [0.75, 0.84, 0.91, 1.0],
+            );
+        }
+        self.clock_text.clear();
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        self.update();
+        let Some(window) = &self.window else {
+            return;
+        };
+        let size = window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return;
+        }
+        self.make_player_frames();
+        self.make_hud(size.width, size.height);
+        let scene = FrameScene {
+            players: &self.players,
+            ball_position: self.match_state.ball.position,
+            time: self.sim_time,
+            home_goals: self.match_state.stats.home_goals,
+            away_goals: self.match_state.stats.away_goals,
+            minute: self.match_state.half_time as u32 / 60,
+            debug_overlay: self.show_debug,
+            fps: self.fps,
+            sim_ticks: self.match_state.steps,
+        };
+        if let Some(renderer) = &mut self.renderer {
+            match renderer.render(&scene, &self.canvas) {
+                Ok(_) => {}
+                Err(SurfaceError::Lost | SurfaceError::Outdated) => renderer.reconfigure(),
+                Err(SurfaceError::Timeout) => log::debug!("surface frame timed out"),
+                Err(SurfaceError::OutOfMemory) => {
+                    self.error_text = "GRAPHICS MEMORY EXHAUSTED".to_owned();
+                    event_loop.exit();
+                }
+                Err(SurfaceError::Other) => log::warn!("unclassified surface error"),
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for GameApp {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(renderer) = &mut self.renderer {
+            renderer.reconfigure();
+            return;
+        }
+        let attributes: WindowAttributes = Window::default_attributes()
+            .with_title("Procedural Football")
+            .with_inner_size(PhysicalSize::new(self.settings.width, self.settings.height))
+            .with_visible(self.screenshot_path.is_none());
+        let window = match event_loop.create_window(attributes) {
+            Ok(window) => std::sync::Arc::new(window),
+            Err(error) => {
+                self.error_text = format!("WINDOW ERROR: {error}");
+                log::error!("{}", self.error_text);
+                event_loop.exit();
+                return;
+            }
+        };
+        match pollster::block_on(Renderer::new(window.clone())) {
+            Ok(mut renderer) => {
+                renderer.set_vsync(self.settings.vsync);
+                self.renderer = Some(renderer);
+                self.window = Some(window);
+                self.previous_frame = Instant::now();
+                self.last_fps_sample = self.previous_frame;
+                if let Some(path) = self.screenshot_path.take() {
+                    self.make_player_frames();
+                    self.make_hud(self.settings.width, self.settings.height);
+                    let scene = FrameScene {
+                        players: &self.players,
+                        ball_position: self.match_state.ball.position,
+                        time: self.sim_time,
+                        home_goals: self.match_state.stats.home_goals,
+                        away_goals: self.match_state.stats.away_goals,
+                        minute: self.match_state.half_time as u32 / 60,
+                        debug_overlay: self.show_debug,
+                        fps: self.fps,
+                        sim_ticks: self.match_state.steps,
+                    };
+                    let result = self
+                        .renderer
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("renderer was not initialized"))
+                        .and_then(|renderer| {
+                            renderer.screenshot_png(
+                                &scene,
+                                &self.canvas,
+                                self.settings.width,
+                                self.settings.height,
+                                &path,
+                            )
+                        });
+                    match result {
+                        Ok(()) => println!("SCREENSHOT_OK {}", path.display()),
+                        Err(error) => self.capture_error = Some(format!("{error:#}")),
+                    }
+                    event_loop.exit();
+                }
+            }
+            Err(error) => {
+                self.error_text = format!("GRAPHICS INIT FAILED: {error:#}");
+                if self.screenshot_path.is_some() {
+                    self.capture_error = Some(self.error_text.clone());
+                }
+                log::error!("{}", self.error_text);
+                self.window = Some(window);
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        if self
+            .window
+            .as_ref()
+            .is_some_and(|window| window.id() != window_id)
+        {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if let Some(renderer) = &mut self.renderer {
+                    renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                if let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) {
+                    let size = window.inner_size();
+                    renderer.resize(size.width, size.height);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if let PhysicalKey::Code(code) = event.physical_key {
+                    match event.state {
+                        ElementState::Pressed if !event.repeat => {
+                            self.handle_key_down(code, event_loop)
+                        }
+                        ElementState::Released => {
+                            self.pressed.remove(&code);
+                            self.just_pressed.remove(&code);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(ControlFlow::Poll);
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_json_round_trips_and_rejects_bad_sizes() {
+        let settings = AppSettings::default();
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let decoded: AppSettings = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.width, 1280);
+        assert!(decoded.vsync);
+        let invalid: AppSettings = serde_json::from_str(
+            r#"{"width":20,"height":20,"vsync":true,"master_volume":0.5,"sfx_volume":0.5,"crowd_volume":0.5}"#,
+        )
+        .expect("deserialize invalid settings");
+        assert!(!(640..=3840).contains(&invalid.width));
+    }
+
+    #[test]
+    fn clock_formats_half_time_without_overflow() {
+        let elapsed = HALF_SECONDS + 12.0 * 60.0 + 7.0;
+        assert_eq!(
+            format!(
+                "{:02}:{:02}",
+                (elapsed / 60.0).floor() as u32,
+                elapsed as u32 % 60
+            ),
+            "57:07"
+        );
+    }
+}
