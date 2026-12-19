@@ -88,9 +88,12 @@ impl Match {
                 (restart.position, direction, 18.0, 6.0)
             }
             RestartKind::GoalKick => {
-                let direction =
+                let direction = if owner.side == Side::Away {
+                    self.goal_kick_distribution_direction(owner, restart.position, attack_sign)
+                } else {
                     Vec3::new(attack_sign, input.movement.y.clamp(-1.0, 1.0) * 0.35, 0.0)
-                        .normalize();
+                        .normalize()
+                };
                 (restart.position, direction, 24.0, 6.0)
             }
             RestartKind::IndirectFreeKick => {
@@ -128,5 +131,65 @@ impl Match {
         self.pending_pass = None;
         self.pending_restart = None;
         self.kick_controller.cancel_for_dead_ball(input);
+    }
+
+    fn goal_kick_distribution_direction(
+        &self,
+        owner: super::Possession,
+        from: Vec3,
+        attack_sign: f32,
+    ) -> Vec3 {
+        let (team, opposition) = match owner.side {
+            Side::Home => (&self.home, &self.away),
+            Side::Away => (&self.away, &self.home),
+        };
+        let receiver = team
+            .iter()
+            .filter(|player| player.id != owner.player_id && !player.sent_off)
+            .filter_map(|candidate| {
+                let planar = Vec3::new(
+                    candidate.position.x - from.x,
+                    candidate.position.y - from.y,
+                    0.0,
+                );
+                let distance = planar.length();
+                let progress = planar.x * attack_sign;
+                if !(8.0..=40.0).contains(&distance) || progress <= 0.0 {
+                    return None;
+                }
+                let nearest_defender = opposition
+                    .iter()
+                    .filter(|player| !player.sent_off)
+                    .map(|player| {
+                        let delta = player.position - candidate.position;
+                        Vec3::new(delta.x, delta.y, 0.0).length()
+                    })
+                    .fold(20.0_f32, f32::min);
+                let range_fit = 1.0 - ((distance - 26.0).abs() / 26.0).min(1.0);
+                let space_fit = (nearest_defender / 20.0).clamp(0.0, 1.0);
+                let forward_fit = (progress / distance).clamp(0.0, 1.0);
+                Some((range_fit * 3.0 + space_fit * 2.0 + forward_fit, candidate))
+            })
+            .max_by(|(score_a, player_a), (score_b, player_b)| {
+                score_a
+                    .total_cmp(score_b)
+                    .then_with(|| player_a.id.cmp(&player_b.id))
+            })
+            .map(|(_, player)| player);
+        let Some(receiver) = receiver else {
+            return Vec3::X * attack_sign;
+        };
+        let predicted_target = receiver.position + receiver.velocity * 0.6;
+        let direction = Vec3::new(
+            predicted_target.x - from.x,
+            predicted_target.y - from.y,
+            0.0,
+        )
+        .normalize_or_zero();
+        if direction.length_squared() > 1.0e-6 {
+            direction
+        } else {
+            Vec3::X * attack_sign
+        }
     }
 }

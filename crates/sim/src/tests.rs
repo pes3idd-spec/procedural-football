@@ -1782,6 +1782,50 @@ fn away_ai_releases_its_awarded_goal_kick_deterministically() {
 }
 
 #[test]
+fn away_goal_kick_targets_open_forward_receiver_without_user_aim_input() {
+    let mut game = live_match(144, quick()).expect("valid settings");
+    let position = Vec3::new(47.0, 0.0, game.ball.radius);
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 0,
+    };
+    game.away[0].position = position;
+    for player in game.away.iter_mut().skip(1) {
+        player.position = Vec3::new(46.0, 0.0, 0.0);
+    }
+    game.away[1].position = Vec3::new(25.0, 10.0, 0.0);
+    game.away[2].position = Vec3::new(20.0, -12.0, 0.0);
+    for player in &mut game.home {
+        player.position = Vec3::new(0.0, 30.0, 0.0);
+    }
+    game.home[0].position = Vec3::new(26.0, 10.0, 0.0);
+    let restart = RestartState {
+        kind: RestartKind::GoalKick,
+        awarded_to: Side::Away,
+        position,
+        ticks_remaining: 0,
+    };
+    game.pending_restart = Some(restart);
+    game.possession = Some(owner);
+    game.ball.position = position;
+    let mut twin = game.clone();
+
+    game.step(Input::default())
+        .expect("AI distributes its goal kick");
+    twin.step(Input {
+        movement: Vec3::Y,
+        ..Input::default()
+    })
+    .expect("AI twin distributes regardless of user aim input");
+
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(game.ball.velocity.x < 0.0);
+    assert!(game.ball.velocity.y < 0.0);
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.possession.is_none());
+}
+
+#[test]
 fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
     let cases = [
         (true, Side::Home, RestartKind::GoalKick, Side::Away),
