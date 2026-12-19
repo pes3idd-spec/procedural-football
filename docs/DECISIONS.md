@@ -118,6 +118,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Record up to two yellow cards per fouler for this heuristic; the second caution sends the player off regardless of whether the foul yields advantage, a direct free kick or a penalty. Keep the roster slot and stable player ID, but exclude sent-off players from movement, selection, ball contact, offside, restart choice and rendering; after a controlled Home player is dismissed, select the next available teammate.
 - Hash player caution/dismissal state and team yellow/red totals. Compare the cumulative team totals around each fixed simulation tick; display a 3.2-second team-labelled yellow/red toast and play the existing synthesized whistle when a total increases. If second-yellow dismissal increments both yellow and red totals, show the red card. Keep event state as an enum with static labels rather than allocating a formatted string. This presentation covers only the implemented missed-slide heuristic; straight reds, other misconduct, Away AI tackle bookings and broader referee flow remain open.
 
+### M5 bounded referee-event toast extension
+
+- Reuse the per-fixed-step statistics snapshot to detect already-counted foul and offside events, and display static team-labelled toasts with the synthesized whistle. Keep this as a game-layer presentation change; do not broaden foul/offside simulation rules in the HUD task.
+- Use one 3.2-second toast slot with priority red card, yellow card, offside, then generic foul. This preserves the red-over-yellow result when a second caution dismisses a player and gives the specific offside notice precedence over the generic foul increment on any same-tick change. The visible notices cover only currently implemented rule counters, not a complete referee flow.
+
 ### M5 bounded stoppage-time accounting
 
 - Credit each 60-tick non-kickoff dead-ball countdown, goal pause and post-goal kickoff setup toward a per-half added-play allowance. Keep the existing clock freeze during the pause; after regulation, allow live play until the earned allowance is used. Exclude the opening/second-half kickoff setup and the non-simulation wait for a human `R` release.

@@ -46,53 +46,80 @@ fn write_match_clock(text: &mut String, half_elapsed: f32, half_seconds: f32, se
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum CardToast {
+enum MatchEventToast {
     HomeYellow,
     AwayYellow,
     HomeRed,
     AwayRed,
+    HomeFoul,
+    AwayFoul,
+    HomeOffside,
+    AwayOffside,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct CardTotals {
+struct MatchEventTotals {
     home_yellow: u32,
     away_yellow: u32,
     home_red: u32,
     away_red: u32,
+    home_fouls: u32,
+    away_fouls: u32,
+    home_offsides: u32,
+    away_offsides: u32,
 }
 
-impl CardTotals {
+impl MatchEventTotals {
     fn from_match(game: &Match) -> Self {
         Self {
             home_yellow: game.stats.home_yellow_cards,
             away_yellow: game.stats.away_yellow_cards,
             home_red: game.stats.home_red_cards,
             away_red: game.stats.away_red_cards,
+            home_fouls: game.stats.home_fouls,
+            away_fouls: game.stats.away_fouls,
+            home_offsides: game.stats.home_offsides,
+            away_offsides: game.stats.away_offsides,
         }
     }
 }
 
-fn card_toast_event(previous: CardTotals, current: CardTotals) -> Option<CardToast> {
+fn match_event_toast_event(
+    previous: MatchEventTotals,
+    current: MatchEventTotals,
+) -> Option<MatchEventToast> {
     if current.home_red > previous.home_red {
-        Some(CardToast::HomeRed)
+        Some(MatchEventToast::HomeRed)
     } else if current.away_red > previous.away_red {
-        Some(CardToast::AwayRed)
+        Some(MatchEventToast::AwayRed)
     } else if current.home_yellow > previous.home_yellow {
-        Some(CardToast::HomeYellow)
+        Some(MatchEventToast::HomeYellow)
     } else if current.away_yellow > previous.away_yellow {
-        Some(CardToast::AwayYellow)
+        Some(MatchEventToast::AwayYellow)
+    } else if current.home_offsides > previous.home_offsides {
+        Some(MatchEventToast::HomeOffside)
+    } else if current.away_offsides > previous.away_offsides {
+        Some(MatchEventToast::AwayOffside)
+    } else if current.home_fouls > previous.home_fouls {
+        Some(MatchEventToast::HomeFoul)
+    } else if current.away_fouls > previous.away_fouls {
+        Some(MatchEventToast::AwayFoul)
     } else {
         None
     }
 }
 
-impl CardToast {
+impl MatchEventToast {
     fn label(self) -> &'static str {
         match self {
             Self::HomeYellow => "HOME YELLOW CARD",
             Self::AwayYellow => "AWAY YELLOW CARD",
             Self::HomeRed => "HOME RED CARD",
             Self::AwayRed => "AWAY RED CARD",
+            Self::HomeFoul => "HOME FOUL",
+            Self::AwayFoul => "AWAY FOUL",
+            Self::HomeOffside => "HOME OFFSIDE",
+            Self::AwayOffside => "AWAY OFFSIDE",
         }
     }
 
@@ -100,6 +127,8 @@ impl CardToast {
         match self {
             Self::HomeRed | Self::AwayRed => [0.30, 0.035, 0.025, 0.94],
             Self::HomeYellow | Self::AwayYellow => [0.20, 0.14, 0.025, 0.94],
+            Self::HomeFoul | Self::AwayFoul => [0.07, 0.12, 0.20, 0.94],
+            Self::HomeOffside | Self::AwayOffside => [0.22, 0.10, 0.025, 0.94],
         }
     }
 
@@ -107,6 +136,8 @@ impl CardToast {
         match self {
             Self::HomeRed | Self::AwayRed => [1.0, 0.90, 0.88, 1.0],
             Self::HomeYellow | Self::AwayYellow => [1.0, 0.87, 0.25, 1.0],
+            Self::HomeFoul | Self::AwayFoul => [0.88, 0.92, 1.0, 1.0],
+            Self::HomeOffside | Self::AwayOffside => [1.0, 0.72, 0.35, 1.0],
         }
     }
 }
@@ -357,8 +388,8 @@ struct GameApp {
     fps: f32,
     frame_samples: u32,
     goal_toast_seconds: f32,
-    card_toast_seconds: f32,
-    card_toast: Option<CardToast>,
+    referee_toast_seconds: f32,
+    referee_toast: Option<MatchEventToast>,
     paused: bool,
     fullscreen: bool,
     show_debug: bool,
@@ -403,8 +434,8 @@ impl GameApp {
             fps: 0.0,
             frame_samples: 0,
             goal_toast_seconds: 0.0,
-            card_toast_seconds: 0.0,
-            card_toast: None,
+            referee_toast_seconds: 0.0,
+            referee_toast: None,
             paused: false,
             fullscreen: false,
             show_debug: false,
@@ -473,7 +504,7 @@ impl GameApp {
             self.last_fps_sample = now;
         }
         self.goal_toast_seconds = (self.goal_toast_seconds - wall_dt).max(0.0);
-        self.card_toast_seconds = (self.card_toast_seconds - wall_dt).max(0.0);
+        self.referee_toast_seconds = (self.referee_toast_seconds - wall_dt).max(0.0);
         if self.paused || self.viewer_mode {
             self.just_pressed.clear();
             return;
@@ -482,7 +513,7 @@ impl GameApp {
         let mut tick_count = 0;
         while self.accumulator >= FIXED_DT && tick_count < 30 {
             let input = self.collect_input();
-            let previous_cards = CardTotals::from_match(&self.match_state);
+            let previous_events = MatchEventTotals::from_match(&self.match_state);
             let previous_goals = self.match_state.stats.goals;
             let previous_shots = self.match_state.stats.home_shots;
             let previous_passes = self.match_state.stats.home_passes;
@@ -491,11 +522,12 @@ impl GameApp {
                 self.paused = true;
                 break;
             }
-            if let Some(card_toast) =
-                card_toast_event(previous_cards, CardTotals::from_match(&self.match_state))
-            {
-                self.card_toast = Some(card_toast);
-                self.card_toast_seconds = 3.2;
+            if let Some(toast) = match_event_toast_event(
+                previous_events,
+                MatchEventTotals::from_match(&self.match_state),
+            ) {
+                self.referee_toast = Some(toast);
+                self.referee_toast_seconds = 3.2;
                 self.audio.play(Sound::Whistle, 0.0);
             }
             if self.match_state.stats.goals > previous_goals {
@@ -728,21 +760,21 @@ impl GameApp {
                 [1.0, 0.83, 0.12, 1.0],
             );
         }
-        if self.card_toast_seconds > 0.0 {
-            if let Some(card_toast) = self.card_toast {
+        if self.referee_toast_seconds > 0.0 {
+            if let Some(toast) = self.referee_toast {
                 let panel_w = 320.0;
                 let panel_x = (w - panel_w) * 0.5;
                 let panel_y = h * 0.40;
-                let label = card_toast.label();
+                let label = toast.label();
                 let text_width = label.len() as f32 * 12.0;
                 self.canvas
-                    .rect(panel_x, panel_y, panel_w, 58.0, card_toast.panel_color());
+                    .rect(panel_x, panel_y, panel_w, 58.0, toast.panel_color());
                 self.canvas.text(
                     panel_x + (panel_w - text_width) * 0.5,
                     panel_y + 21.0,
                     2.0,
                     label,
-                    card_toast.text_color(),
+                    toast.text_color(),
                 );
             }
         }
@@ -993,20 +1025,48 @@ mod tests {
     }
 
     #[test]
-    fn card_toast_maps_yellows_and_prioritizes_second_yellow_red() {
-        let none = CardTotals::default();
+    fn match_event_toast_maps_referee_events_and_prioritizes_red() {
+        let none = MatchEventTotals::default();
         let mut home_yellow = none;
         home_yellow.home_yellow = 1;
         assert_eq!(
-            card_toast_event(none, home_yellow),
-            Some(CardToast::HomeYellow)
+            match_event_toast_event(none, home_yellow),
+            Some(MatchEventToast::HomeYellow)
         );
 
         let mut away_yellow = none;
         away_yellow.away_yellow = 1;
         assert_eq!(
-            card_toast_event(none, away_yellow),
-            Some(CardToast::AwayYellow)
+            match_event_toast_event(none, away_yellow),
+            Some(MatchEventToast::AwayYellow)
+        );
+
+        let mut home_foul = none;
+        home_foul.home_fouls = 1;
+        assert_eq!(
+            match_event_toast_event(none, home_foul),
+            Some(MatchEventToast::HomeFoul)
+        );
+
+        let mut away_foul = none;
+        away_foul.away_fouls = 1;
+        assert_eq!(
+            match_event_toast_event(none, away_foul),
+            Some(MatchEventToast::AwayFoul)
+        );
+
+        let mut home_offside = none;
+        home_offside.home_offsides = 1;
+        assert_eq!(
+            match_event_toast_event(none, home_offside),
+            Some(MatchEventToast::HomeOffside)
+        );
+
+        let mut away_offside = none;
+        away_offside.away_offsides = 1;
+        assert_eq!(
+            match_event_toast_event(none, away_offside),
+            Some(MatchEventToast::AwayOffside)
         );
 
         let mut before_second = none;
@@ -1014,11 +1074,19 @@ mod tests {
         let mut second_yellow = none;
         second_yellow.home_yellow = 2;
         second_yellow.home_red = 1;
+        second_yellow.home_fouls = 1;
         assert_eq!(
-            card_toast_event(before_second, second_yellow),
-            Some(CardToast::HomeRed)
+            match_event_toast_event(before_second, second_yellow),
+            Some(MatchEventToast::HomeRed)
         );
-        assert_eq!(card_toast_event(none, none), None);
+
+        let mut away_red = none;
+        away_red.away_red = 1;
+        assert_eq!(
+            match_event_toast_event(none, away_red),
+            Some(MatchEventToast::AwayRed)
+        );
+        assert_eq!(match_event_toast_event(none, none), None);
     }
 
     #[test]
