@@ -92,6 +92,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Evaluate five deterministic lateral goal points at fractions `[-0.72, -0.36, 0.0, 0.36, 0.72]` of the usable half-width. Score each by the nearest active defender's planar distance to the ball-to-target segment, capped at 20 m, plus a small 0.15 centrality preference; ignore sent-off defenders and use a stable lateral tie-break. Preserve the center target for the human-controlled Home player; AI-controlled shots, including non-controlled Home players, use the open-lane choice.
 - This is a geometric shot-placement heuristic, not a goalkeeper reach/reaction model, shot-power/trajectory optimizer, or calibrated utility score. The five sample points and center bonus are deterministic initial balance choices.
 
+### M5 goalkeeper loose-ball rush
+
+- During live play, let an AI goalkeeper target the ball's ground projection only when no player controls it, no restart or pending restart exists, and no goal pause is active. The ball must be in the goalkeeper's penalty area (16.5 m depth, 20.15 m half-width), at or below 0.72 m, and moving at 8 m/s or less; existing AI acceleration, pace and stamina handling still determine the approach.
+- Otherwise retain the existing goal-line positioning and crossing prediction. This is a bounded movement behavior, not a catch, dive, save-quality model, keeper distribution choice, penalty-specific behavior, or keeper animation/IK. The thresholds are deterministic first-pass values, not calibrated tuning.
+
 ### M5 restart control handoff
 
 - When a restart countdown gives the nearest awarded-side player possession, stage that taker 0.58 m behind the restart spot along the team attack direction and clear its velocity; the normal possession sync then attaches the ball beside the taker on the first live step, subject to player pitch bounds. Also select that taker for human control if Home is awarded; keep the current Home selection when Away is awarded. This makes restart possession reachable without claiming a dedicated throw-in, corner or goal-kick release.
