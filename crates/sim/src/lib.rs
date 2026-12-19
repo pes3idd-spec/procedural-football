@@ -406,6 +406,13 @@ impl Match {
         if self.goal_pause > 0 {
             self.goal_pause -= 1;
             self.kick_controller.cancel_during_goal_pause(input);
+            let previous_ball_position = self.ball.position;
+            self.update_ball(dt, previous_ball_position);
+            if self.goal_pause == 0 {
+                self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
+                self.ball.velocity = Vec3::ZERO;
+                self.ball.spin = Vec3::ZERO;
+            }
             self.update_players(input);
             return Ok(());
         }
@@ -443,6 +450,7 @@ impl Match {
         }
         add(&mut h, self.steps);
         add(&mut h, self.phase as u64);
+        add(&mut h, u64::from(self.goal_pause));
         float(&mut h, self.half_time);
         for p in self.home.iter().chain(self.away.iter()) {
             add(&mut h, p.id as u64);

@@ -8,6 +8,8 @@ const FRAME_RESTITUTION: f32 = 0.72;
 const AIR_DRAG_COEFFICIENT: f32 = 0.00045;
 const MAGNUS_COEFFICIENT: f32 = 0.0003;
 const AIR_SPIN_DECAY: f32 = 0.08;
+const GOAL_NET_DEPTH: f32 = 2.2;
+const NET_RESTITUTION: f32 = 0.10;
 
 impl Match {
     pub(super) fn update_ball(&mut self, dt: f32, previous_position: Vec3) {
@@ -113,6 +115,56 @@ impl Match {
             self.ball.spin = self.ball.spin.normalize() * max_spin;
         }
         self.ball.position.z = self.ball.position.z.clamp(ball_radius, goal_height + 15.0);
+        self.resolve_goal_net_contact(previous_position);
+    }
+
+    fn resolve_goal_net_contact(&mut self, previous_position: Vec3) {
+        let field_half_length = self.settings.field_length * 0.5;
+        let radius = self.ball.radius;
+        let positive_contact_x = field_half_length + GOAL_NET_DEPTH - radius;
+        let negative_contact_x = -field_half_length - GOAL_NET_DEPTH + radius;
+        let (net_index, contact_x, normal) = if previous_position.x <= positive_contact_x
+            && self.ball.position.x >= positive_contact_x
+        {
+            (0, positive_contact_x, -Vec3::X)
+        } else if previous_position.x >= negative_contact_x
+            && self.ball.position.x <= negative_contact_x
+        {
+            (1, negative_contact_x, Vec3::X)
+        } else {
+            return;
+        };
+        let path = self.ball.position - previous_position;
+        if path.x.abs() <= f32::EPSILON {
+            return;
+        }
+        let crossing_t = ((contact_x - previous_position.x) / path.x).clamp(0.0, 1.0);
+        let mut contact = previous_position.lerp(self.ball.position, crossing_t);
+        contact.x = contact_x;
+        let half_width = self.settings.goal_width * 0.5;
+        let goal_height = self.settings.goal_height;
+        if contact.y.abs() > half_width - radius
+            || contact.z < radius
+            || contact.z > goal_height - radius
+        {
+            return;
+        }
+        let incoming_speed = -self.ball.velocity.dot(normal);
+        if incoming_speed <= 0.0 {
+            return;
+        }
+
+        self.ball.position = contact;
+        let across = (contact.y / self.settings.goal_width + 0.5).clamp(0.0, 1.0);
+        let height = (contact.z / goal_height).clamp(0.0, 1.0);
+        self.nets[net_index].impact(across, height, incoming_speed);
+        apply_contact_impulse(
+            &mut self.ball.velocity,
+            &mut self.ball.spin,
+            normal,
+            radius,
+            NET_RESTITUTION,
+        );
     }
 
     pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
@@ -144,11 +196,6 @@ impl Match {
             return;
         }
 
-        let net_index = if attacking_positive_x { 0 } else { 1 };
-        let impact_across = (crossing.y / self.settings.goal_width + 0.5).clamp(0.0, 1.0);
-        let impact_height = (crossing.z / goal_height).clamp(0.0, 1.0);
-        self.nets[net_index].impact(impact_across, impact_height, self.ball.velocity.length());
-
         if attacking_positive_x {
             self.stats.home_goals = self.stats.home_goals.saturating_add(1);
         } else {
@@ -157,9 +204,6 @@ impl Match {
         self.stats.goals = self.stats.goals.saturating_add(1);
         self.possession = None;
         self.pending_pass = None;
-        self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
-        self.ball.velocity = Vec3::ZERO;
-        self.ball.spin = Vec3::ZERO;
         self.goal_pause = 60;
     }
 }

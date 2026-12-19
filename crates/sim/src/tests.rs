@@ -125,7 +125,7 @@ fn crossbar_collision_rebounds_ball_without_increasing_speed() {
 }
 
 #[test]
-fn fast_goal_plane_crossing_scores_once_and_resets_ball() {
+fn fast_goal_plane_crossing_scores_once_then_resets_after_goal_pause() {
     let mut game = Match::new(99, quick()).expect("valid settings");
     let field_x = game.settings.field_length * 0.5;
     game.ball.position = Vec3::new(field_x - 0.1, 0.0, 1.0);
@@ -136,11 +136,70 @@ fn fast_goal_plane_crossing_scores_once_and_resets_ball() {
 
     assert_eq!(game.stats.home_goals, 1);
     assert_eq!(game.stats.goals, 1);
-    assert_eq!(game.ball.position, Vec3::new(0.0, 0.0, game.ball.radius));
-    for _ in 0..120 {
+    assert!(game.ball.position.x > field_x);
+    for _ in 0..60 {
         game.step(Input::default()).expect("step during goal pause");
     }
     assert_eq!(game.stats.goals, 1);
+    assert_eq!(game.ball.position, Vec3::new(0.0, 0.0, game.ball.radius));
+}
+
+#[test]
+fn fast_goal_and_rear_net_crossing_absorbs_symmetrically_and_scores_once() {
+    let mut outcomes = Vec::new();
+    for (seed, direction, net_index) in [(114, 1.0_f32, 0), (115, -1.0_f32, 1)] {
+        let mut game = Match::new(seed, quick()).expect("valid settings");
+        let field_x = game.settings.field_length * 0.5;
+        let rear_plane = field_x + 2.2;
+        game.ball.position = Vec3::new(direction * (field_x - 0.1), 0.4, 1.0);
+        game.ball.velocity = Vec3::new(direction * 300.0, 0.0, 0.0);
+
+        game.step(Input::default())
+            .expect("sweep through goal and into rear net");
+
+        assert_eq!(game.stats.goals, 1);
+        let (expected_home_goals, expected_away_goals) =
+            if direction > 0.0 { (1, 0) } else { (0, 1) };
+        assert_eq!(game.stats.home_goals, expected_home_goals);
+        assert_eq!(game.stats.away_goals, expected_away_goals);
+        assert!((game.ball.position.x - direction * (rear_plane - game.ball.radius)).abs() < 1e-4);
+        assert!(
+            game.ball.velocity.x * direction < 0.0,
+            "net should return the ball"
+        );
+        assert!(
+            game.ball.velocity.length() < 35.0,
+            "net should absorb most speed"
+        );
+        assert!(game.ball.position.is_finite() && game.ball.velocity.is_finite());
+        assert!(game.nets[net_index].energy() > 0.0);
+        assert_eq!(game.nets[1 - net_index].energy(), 0.0);
+
+        game.step(Input::default())
+            .expect("net displacement follows its impact impulse");
+        let peak = game.nets[net_index]
+            .displacements()
+            .iter()
+            .flatten()
+            .fold(0.0_f32, |maximum, value| maximum.max(value.abs()));
+        assert!(peak > 0.0);
+        let energy_after_displacement = game.nets[net_index].energy();
+        for _ in 0..59 {
+            game.step(Input::default())
+                .expect("finish goal pause and damp the net");
+        }
+        assert_eq!(game.stats.goals, 1, "a single shot scores only once");
+        assert_eq!(game.ball.position, Vec3::new(0.0, 0.0, game.ball.radius));
+        assert!(game.nets[net_index].energy() < energy_after_displacement);
+        assert!(game.nets[net_index]
+            .displacements()
+            .iter()
+            .flatten()
+            .all(|value| value.is_finite()));
+        outcomes.push((game.ball.position.x, game.nets[net_index].energy()));
+    }
+    assert_eq!(outcomes[0].0, outcomes[1].0);
+    assert!((outcomes[0].1 - outcomes[1].1).abs() < 1.0e-6);
 }
 
 #[test]
@@ -507,15 +566,17 @@ fn active_kick_animation_exposes_player_and_elapsed_time_until_clip_completion()
 #[test]
 fn valid_goal_triggers_a_damped_net_ripple() {
     let mut game = Match::new(107, quick()).expect("valid settings");
-    let goal_plane = game.settings.field_length * 0.5 + game.ball.radius;
-    game.ball.position = Vec3::new(goal_plane + 0.2, 0.0, 1.0);
+    let field_x = game.settings.field_length * 0.5;
+    game.ball.position = Vec3::new(field_x - 0.1, 0.0, 1.0);
     game.ball.velocity = Vec3::new(16.0, 0.0, 0.0);
 
-    game.detect_goal(Vec3::new(goal_plane - 0.2, 0.0, 1.0));
+    for _ in 0..20 {
+        game.step(Input::default())
+            .expect("advance goal shot into rear net");
+    }
 
     assert_eq!(game.stats.home_goals, 1);
     assert!(game.nets[0].energy() > 0.0);
-    game.nets[0].step(game.settings.fixed_dt);
     let peak = game.nets[0]
         .displacements()
         .iter()
@@ -537,6 +598,7 @@ fn outside_frame_or_above_bar_does_not_score() {
     outside.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
     outside.step(Input::default()).expect("outside-frame shot");
     assert_eq!(outside.stats.goals, 0);
+    assert_eq!(outside.nets[0].energy(), 0.0);
 
     let mut above = Match::new(102, quick()).expect("valid settings");
     let field_x = above.settings.field_length * 0.5;
@@ -544,6 +606,7 @@ fn outside_frame_or_above_bar_does_not_score() {
     above.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
     above.step(Input::default()).expect("above-bar shot");
     assert_eq!(above.stats.goals, 0);
+    assert_eq!(above.nets[0].energy(), 0.0);
 }
 
 #[test]
