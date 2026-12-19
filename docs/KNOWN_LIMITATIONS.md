@@ -1,6 +1,6 @@
 # Known limitations
 
-This build is a playable prototype and engineering foundation, not the requested complete football game. Its tested properties are the local Rust tests and headless simulation reported in `PROGRESS.md`; no Windows build or interactive GPU capture has been verified yet.
+This build is a playable prototype and engineering foundation, not the requested complete football game. Its tested properties are the local Rust tests, headless simulation and Windows checks reported in `PROGRESS.md`; the Windows release package and interactive GPU capture are not yet verified.
 
 ## Rendering and assets
 
@@ -27,8 +27,8 @@ This build is a playable prototype and engineering foundation, not the requested
 
 ## Delivery and verification
 
-- The public GitHub repository exists, but no project commit, branch, pull request, Windows Actions run, release artifact, prerelease or v1.0 tag has yet been produced.
-- Linux validation passed locally. Native `x86_64-pc-windows-msvc` compilation, Windows audio linkage, CI artifact ZIP contents, screenshot fallback/WARP, and the final downloaded executable remain to be verified.
-- The user-requested milestone branch/PR history has not been established because the repository was empty at the start of implementation. The first push must create a buildable baseline; subsequent milestone work should use dedicated branches and green pull requests.
+- The public GitHub repository has bootstrap commit `adf813c` on `main`; PR #1 (`fix/windows-ci-clippy`) is open. Windows formatting, Clippy and workspace tests passed, but the original CI smoke-test step failed because it included first-time compilation in its 60-second timer. A workflow fix is awaiting a fresh Windows run. No merge, release artifact, prerelease or v1.0 tag has been produced.
+- Linux validation passed locally. The PR CI verified Windows formatting, Clippy and workspace tests. Windows release compilation/package contents, completion of the corrected timed smoke test, screenshot fallback/WARP and the final downloaded executable remain to be verified.
+- The repository was empty at project start, so the bootstrap commit had to establish `main` directly. Subsequent change is now being handled on a dedicated branch and pull request; continue milestone work through branches and green PRs.
 
 These are explicit cuts, not implemented features. They remain open work rather than TODO stubs disguised as completion.

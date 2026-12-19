@@ -622,6 +622,9 @@ impl ApplicationHandler for GameApp {
             Ok(window) => std::sync::Arc::new(window),
             Err(error) => {
                 self.error_text = format!("WINDOW ERROR: {error}");
+                if self.screenshot_path.is_some() {
+                    self.capture_error = Some(format!("failed to create a window: {error}"));
+                }
                 log::error!("{}", self.error_text);
                 event_loop.exit();
                 return;
