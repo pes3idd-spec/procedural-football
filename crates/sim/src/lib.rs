@@ -5,6 +5,10 @@
 //! movement, and a bounded three-dimensional ball model. It has no engine runtime.
 
 use glam::Vec3;
+mod gameplay;
+mod physics;
+#[cfg(test)]
+mod tests;
 
 /// Number of players in a team.
 pub const PLAYERS_PER_TEAM: usize = 11;
@@ -89,13 +93,15 @@ pub struct Player {
     pub human_controlled: bool,
 }
 
-/// Ball position, velocity, and physical properties.
+/// Ball position, linear and angular velocity, and physical properties.
 #[derive(Clone, Debug)]
 pub struct Ball {
     /// Ball center position.
     pub position: Vec3,
     /// Ball velocity in metres per second.
     pub velocity: Vec3,
+    /// Angular velocity in radians per second.
+    pub spin: Vec3,
     /// Ball radius in metres.
     pub radius: f32,
 }
@@ -264,7 +270,7 @@ impl Match {
                 &mut away
             };
             for id in 0..PLAYERS_PER_TEAM {
-                let (x, y) = formation(id);
+                let (x, y) = gameplay::formation(id);
                 let point = Vec3::new(
                     x * s.field_length * 0.5 * side.sign(),
                     y * s.field_width * 0.5,
@@ -288,6 +294,7 @@ impl Match {
             ball: Ball {
                 position: Vec3::new(0.0, 0.0, 0.11),
                 velocity: Vec3::ZERO,
+                spin: Vec3::ZERO,
                 radius: 0.11,
             },
             stats: Statistics::default(),
@@ -351,9 +358,10 @@ impl Match {
         self.switch_latched = input.switch_player;
         self.update_players(input);
         self.apply_kick(input);
-        self.update_ball(dt);
+        let previous_ball_position = self.ball.position;
+        self.update_ball(dt, previous_ball_position);
         self.resolve_player_ball_collisions();
-        self.detect_goal();
+        self.detect_goal(previous_ball_position);
         Ok(())
     }
 
@@ -391,6 +399,9 @@ impl Match {
             self.ball.velocity.x,
             self.ball.velocity.y,
             self.ball.velocity.z,
+            self.ball.spin.x,
+            self.ball.spin.y,
+            self.ball.spin.z,
         ] {
             float(&mut h, x);
         }
@@ -405,105 +416,6 @@ impl Match {
         h
     }
 
-    fn update_players(&mut self, input: Input) {
-        let width = self.settings.field_width;
-        let length = self.settings.field_length;
-        let ball_pos = self.ball.position;
-        let controlled = self.controlled_player;
-        let dt = self.settings.fixed_dt;
-        for (team_side, team) in [(Side::Home, &mut self.home), (Side::Away, &mut self.away)] {
-            for p in team.iter_mut() {
-                let target = if team_side == Side::Home && p.id == controlled {
-                    let mut move_dir = Vec3::new(input.movement.x, input.movement.y, 0.0);
-                    if move_dir.length_squared() > 1.0 {
-                        move_dir = move_dir.normalize();
-                    }
-                    p.position + move_dir * p.speed * if input.sprint { 1.45 } else { 1.0 } * dt
-                } else {
-                    ai_target(p, ball_pos, length)
-                };
-                let delta = target - p.position;
-                let desired = if delta.length() > 0.15 {
-                    delta.normalize() * p.speed
-                } else {
-                    Vec3::ZERO
-                };
-                p.velocity = p.velocity.lerp(desired, (8.0 * dt).clamp(0.0, 1.0));
-                p.position += p.velocity * dt;
-                p.position.x = p.position.x.clamp(-length * 0.5 + 0.5, length * 0.5 - 0.5);
-                p.position.y = p.position.y.clamp(-width * 0.5 + 0.5, width * 0.5 - 0.5);
-                p.position.z = 0.0;
-            }
-        }
-    }
-    fn apply_kick(&mut self, input: Input) {
-        let idx = self
-            .controlled_player
-            .min(self.home.len().saturating_sub(1));
-        let player = &self.home[idx];
-        if player.position.distance(self.ball.position) > 2.2 || self.ball.position.z > 1.6 {
-            return;
-        }
-        if input.shoot {
-            let goal = Vec3::new(self.settings.field_length * 0.5, 0.0, 0.9);
-            let aim = (goal - self.ball.position).normalize();
-            let spread = (self.rng.unit_f32() - 0.5) * 0.10;
-            let dir = Vec3::new(aim.x, aim.y + spread, aim.z.max(0.04)).normalize();
-            self.ball.velocity = dir * 24.0;
-            self.stats.home_shots = self.stats.home_shots.saturating_add(1);
-        } else if input.pass {
-            let receiver = self.home.iter().filter(|p| p.id != idx).min_by(|a, b| {
-                let da = (a.position - player.position).length();
-                let db = (b.position - player.position).length();
-                da.total_cmp(&db)
-            });
-            let direction = receiver
-                .map(|r| (r.position - player.position).normalize_or_zero())
-                .filter(|v| v.length_squared() > 0.0)
-                .unwrap_or(Vec3::X);
-            self.ball.velocity = direction * 13.0 + Vec3::Z * 1.8;
-            self.stats.home_passes = self.stats.home_passes.saturating_add(1);
-        }
-    }
-    fn update_ball(&mut self, dt: f32) {
-        let b = &mut self.ball;
-        b.velocity.z -= 9.81 * dt;
-        b.position += b.velocity * dt;
-        let field_x = self.settings.field_length * 0.5;
-        let field_y = self.settings.field_width * 0.5;
-        if b.position.z <= b.radius {
-            b.position.z = b.radius;
-            if b.velocity.z < 0.0 {
-                b.velocity.z = -b.velocity.z * 0.48;
-            }
-            let horizontal =
-                Vec3::new(b.velocity.x, b.velocity.y, 0.0) * (0.985_f32.powf(dt * 60.0));
-            b.velocity.x = horizontal.x;
-            b.velocity.y = horizontal.y;
-            if b.velocity.z.abs() < 0.8 {
-                b.velocity.z = 0.0;
-            }
-        }
-        if b.position.y.abs() > field_y - b.radius {
-            b.position.y = b.position.y.clamp(-field_y + b.radius, field_y - b.radius);
-            b.velocity.y = -b.velocity.y * 0.72;
-        }
-        if b.position.x.abs() > field_x - b.radius
-            && (b.position.y.abs() > self.settings.goal_width * 0.5
-                || b.position.z > self.settings.goal_height)
-        {
-            b.position.x = b.position.x.clamp(-field_x + b.radius, field_x - b.radius);
-            b.velocity.x = -b.velocity.x * 0.68;
-        }
-        let max_speed = 35.0;
-        if b.velocity.length() > max_speed {
-            b.velocity = b.velocity.normalize() * max_speed;
-        }
-        b.position.z = b
-            .position
-            .z
-            .clamp(b.radius, self.settings.goal_height + 15.0);
-    }
     fn resolve_player_ball_collisions(&mut self) {
         for player in self.home.iter().chain(self.away.iter()) {
             let offset = self.ball.position - player.position;
@@ -519,168 +431,5 @@ impl Match {
             }
         }
         self.ball.position.z = self.ball.position.z.max(self.ball.radius);
-    }
-    fn detect_goal(&mut self) {
-        let x = self.settings.field_length * 0.5;
-        if self.ball.position.x.abs() < x
-            || self.ball.position.y.abs() > self.settings.goal_width * 0.5 - self.ball.radius
-            || self.ball.position.z > self.settings.goal_height
-        {
-            return;
-        }
-        if self.ball.position.x > 0.0 {
-            self.stats.home_goals = self.stats.home_goals.saturating_add(1);
-        } else {
-            self.stats.away_goals = self.stats.away_goals.saturating_add(1);
-        }
-        self.stats.goals = self.stats.goals.saturating_add(1);
-        self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
-        self.ball.velocity = Vec3::ZERO;
-        self.goal_pause = 60;
-    }
-}
-
-fn formation(id: usize) -> (f32, f32) {
-    match id {
-        0 => (-0.88, 0.0),
-        1 => (-0.62, -0.76),
-        2 => (-0.68, -0.26),
-        3 => (-0.68, 0.26),
-        4 => (-0.62, 0.76),
-        5 => (-0.23, -0.56),
-        6 => (-0.28, 0.0),
-        7 => (-0.23, 0.56),
-        8 => (0.25, -0.55),
-        9 => (0.34, 0.0),
-        10 => (0.25, 0.55),
-        _ => (0.0, 0.0),
-    }
-}
-fn ai_target(player: &Player, ball: Vec3, length: f32) -> Vec3 {
-    let is_nearest = (player.position - ball).length() < 19.0;
-    if is_nearest {
-        let goal_x = length * 0.5 * player.side.sign();
-        let goal = Vec3::new(goal_x, 0.0, 0.0);
-        let intercept = ball + (goal - ball).normalize_or_zero() * 1.2;
-        Vec3::new(intercept.x, intercept.y, 0.0)
-    } else {
-        let ball_shift = Vec3::new(ball.x * 0.16, ball.y * 0.14, 0.0);
-        let mut target = player.home_position + ball_shift;
-        target.x += player.side.sign() * 0.5;
-        target
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn quick() -> Settings {
-        Settings {
-            half_seconds: 20.0,
-            max_steps: 100_000,
-            ..Settings::default()
-        }
-    }
-
-    #[test]
-    fn equal_seed_and_inputs_are_bitwise_deterministic() {
-        let mut a = Match::new(1234, quick()).expect("valid settings");
-        let mut b = Match::new(1234, quick()).expect("valid settings");
-        for i in 0..1500 {
-            let input = Input {
-                movement: Vec3::new(
-                    if i % 23 < 12 { 1.0 } else { -0.2 },
-                    if i % 41 < 20 { 0.3 } else { -0.3 },
-                    0.0,
-                ),
-                sprint: i % 7 == 0,
-                pass: i % 59 == 0,
-                shoot: i % 97 == 0,
-                switch_player: i % 211 == 0,
-            };
-            a.step(input).expect("step");
-            b.step(input).expect("step");
-            assert_eq!(a.state_hash(), b.state_hash());
-        }
-    }
-
-    #[test]
-    fn ball_energy_and_player_positions_remain_bounded() {
-        let mut game = Match::new(7, quick()).expect("valid settings");
-        game.ball.velocity = Vec3::new(34.0, 20.0, 16.0);
-        for i in 0..6000 {
-            game.step(Input {
-                movement: Vec3::new((i as f32 * 0.03).sin(), (i as f32 * 0.02).cos(), 0.0),
-                sprint: true,
-                ..Input::default()
-            })
-            .expect("step");
-            assert!(game.ball.velocity.length() <= 35.001);
-            assert!(game.ball.position.z >= game.ball.radius);
-            for p in game.home.iter().chain(game.away.iter()) {
-                assert!(p.position.x.abs() <= game.settings.field_length * 0.5 - 0.5 + 1.0e-4);
-                assert!(p.position.y.abs() <= game.settings.field_width * 0.5 - 0.5 + 1.0e-4);
-            }
-        }
-    }
-
-    #[test]
-    fn crossing_goal_registers_once_and_resets_ball() {
-        let mut game = Match::new(99, quick()).expect("valid settings");
-        game.ball.position = Vec3::new(game.settings.field_length * 0.5 - 0.25, 0.0, 1.0);
-        game.ball.velocity = Vec3::new(20.0, 0.0, 0.0);
-        game.step(Input::default()).expect("step");
-        game.step(Input::default()).expect("crossing step");
-        assert_eq!(game.stats.home_goals, 1);
-        assert_eq!(game.stats.goals, 1);
-        assert_eq!(game.ball.position, Vec3::new(0.0, 0.0, game.ball.radius));
-        for _ in 0..120 {
-            game.step(Input::default()).expect("step");
-        }
-        assert_eq!(game.stats.goals, 1);
-    }
-
-    #[test]
-    fn teams_clock_and_control_contract() {
-        let mut game = Match::new(
-            5,
-            Settings {
-                half_seconds: 0.05,
-                ..quick()
-            },
-        )
-        .expect("valid settings");
-        assert_eq!(game.home.len(), 11);
-        assert_eq!(game.away.len(), 11);
-        assert!(game.controlled().is_some_and(|p| p.human_controlled));
-        game.step(Input {
-            switch_player: true,
-            ..Input::default()
-        })
-        .expect("step");
-        assert_eq!(game.controlled_player, 10);
-        for _ in 0..20 {
-            game.step(Input {
-                switch_player: false,
-                ..Input::default()
-            })
-            .expect("step");
-        }
-        assert_eq!(game.phase, MatchPhase::Finished);
-    }
-
-    #[test]
-    fn fixed_dt_is_enforced_and_rng_is_reproducible() {
-        let mut game = Match::new(1, quick()).expect("valid settings");
-        assert_eq!(
-            game.step_dt(Input::default(), 0.02),
-            Err(SimError::InvalidTimestep)
-        );
-        let mut a = Pcg32::new(10, 4);
-        let mut b = Pcg32::new(10, 4);
-        for _ in 0..100 {
-            assert_eq!(a.next_u32(), b.next_u32());
-        }
     }
 }
