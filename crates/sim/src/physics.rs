@@ -1,0 +1,318 @@
+//! Ball integration, goal-frame contact, and swept scoring logic.
+
+use super::Match;
+use glam::Vec3;
+
+const GOAL_FRAME_RADIUS: f32 = 0.06;
+const FRAME_RESTITUTION: f32 = 0.72;
+const AIR_DRAG_COEFFICIENT: f32 = 0.00045;
+const MAGNUS_COEFFICIENT: f32 = 0.0003;
+const AIR_SPIN_DECAY: f32 = 0.08;
+
+impl Match {
+    pub(super) fn update_ball(&mut self, dt: f32, previous_position: Vec3) {
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let goal_half_width = self.settings.goal_width * 0.5;
+        let goal_height = self.settings.goal_height;
+        let ball_radius = self.ball.radius;
+
+        if self.ball.position.z > ball_radius + 1.0e-4 {
+            let velocity = self.ball.velocity;
+            let speed = velocity.length();
+            let drag_acceleration = -velocity * (speed * AIR_DRAG_COEFFICIENT);
+            let magnus_acceleration = self.ball.spin.cross(velocity) * MAGNUS_COEFFICIENT;
+            let magnus_length = magnus_acceleration.length();
+            let magnus_acceleration = if magnus_length > 4.0 {
+                magnus_acceleration * (4.0 / magnus_length)
+            } else {
+                magnus_acceleration
+            };
+            self.ball.velocity += (drag_acceleration + magnus_acceleration) * dt;
+            self.ball.spin *= (-AIR_SPIN_DECAY * dt).exp();
+        }
+        self.ball.velocity.z -= 9.81 * dt;
+        self.ball.position += self.ball.velocity * dt;
+
+        for (frame_start, frame_end) in goal_frame_segments(field_x, goal_half_width, goal_height) {
+            if let Some((contact_position, normal)) = swept_sphere_capsule_contact(
+                previous_position,
+                self.ball.position,
+                frame_start,
+                frame_end,
+                ball_radius + GOAL_FRAME_RADIUS,
+            ) {
+                self.ball.position = contact_position + normal * (ball_radius + GOAL_FRAME_RADIUS);
+                apply_contact_impulse(
+                    &mut self.ball.velocity,
+                    &mut self.ball.spin,
+                    normal,
+                    ball_radius,
+                    FRAME_RESTITUTION,
+                );
+            }
+        }
+
+        if self.ball.position.z <= ball_radius {
+            self.ball.position.z = ball_radius;
+            if self.ball.velocity.z < 0.0 {
+                apply_contact_impulse(
+                    &mut self.ball.velocity,
+                    &mut self.ball.spin,
+                    Vec3::Z,
+                    ball_radius,
+                    0.48,
+                );
+            }
+            let horizontal = Vec3::new(self.ball.velocity.x, self.ball.velocity.y, 0.0)
+                * (0.985_f32.powf(dt * 60.0));
+            self.ball.velocity.x = horizontal.x;
+            self.ball.velocity.y = horizontal.y;
+            if self.ball.velocity.z.abs() < 0.8 {
+                self.ball.velocity.z = 0.0;
+            }
+        }
+        if self.ball.position.y.abs() > field_y - ball_radius {
+            let normal = Vec3::new(0.0, -self.ball.position.y.signum(), 0.0);
+            self.ball.position.y = self
+                .ball
+                .position
+                .y
+                .clamp(-field_y + ball_radius, field_y - ball_radius);
+            apply_contact_impulse(
+                &mut self.ball.velocity,
+                &mut self.ball.spin,
+                normal,
+                ball_radius,
+                0.72,
+            );
+        }
+        if self.ball.position.x.abs() > field_x - ball_radius
+            && (self.ball.position.y.abs() > goal_half_width || self.ball.position.z > goal_height)
+        {
+            let normal = Vec3::new(-self.ball.position.x.signum(), 0.0, 0.0);
+            self.ball.position.x = self
+                .ball
+                .position
+                .x
+                .clamp(-field_x + ball_radius, field_x - ball_radius);
+            apply_contact_impulse(
+                &mut self.ball.velocity,
+                &mut self.ball.spin,
+                normal,
+                ball_radius,
+                0.68,
+            );
+        }
+        let max_speed = 35.0;
+        if self.ball.velocity.length() > max_speed {
+            self.ball.velocity = self.ball.velocity.normalize() * max_speed;
+        }
+        let max_spin = 80.0;
+        if self.ball.spin.length() > max_spin {
+            self.ball.spin = self.ball.spin.normalize() * max_spin;
+        }
+        self.ball.position.z = self.ball.position.z.clamp(ball_radius, goal_height + 15.0);
+    }
+
+    pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
+        let field_x = self.settings.field_length * 0.5;
+        let goal_plane = field_x + self.ball.radius;
+        let (crossing_x, attacking_positive_x) =
+            if previous_position.x <= goal_plane && self.ball.position.x >= goal_plane {
+                (goal_plane, true)
+            } else if previous_position.x >= -goal_plane && self.ball.position.x <= -goal_plane {
+                (-goal_plane, false)
+            } else {
+                return;
+            };
+
+        let x_delta = self.ball.position.x - previous_position.x;
+        if x_delta.abs() <= f32::EPSILON {
+            return;
+        }
+        let t = ((crossing_x - previous_position.x) / x_delta).clamp(0.0, 1.0);
+        let crossing = previous_position.lerp(self.ball.position, t);
+        let clear_half_width =
+            self.settings.goal_width * 0.5 - self.ball.radius - GOAL_FRAME_RADIUS;
+        let clear_height = self.settings.goal_height - self.ball.radius - GOAL_FRAME_RADIUS;
+        if crossing.y.abs() > clear_half_width
+            || crossing.z < self.ball.radius
+            || crossing.z > clear_height
+        {
+            return;
+        }
+
+        if attacking_positive_x {
+            self.stats.home_goals = self.stats.home_goals.saturating_add(1);
+        } else {
+            self.stats.away_goals = self.stats.away_goals.saturating_add(1);
+        }
+        self.stats.goals = self.stats.goals.saturating_add(1);
+        self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
+        self.ball.velocity = Vec3::ZERO;
+        self.ball.spin = Vec3::ZERO;
+        self.goal_pause = 60;
+    }
+}
+
+fn goal_frame_segments(
+    field_half_length: f32,
+    goal_half_width: f32,
+    goal_height: f32,
+) -> [(Vec3, Vec3); 6] {
+    let positive_x = field_half_length;
+    let negative_x = -field_half_length;
+    let negative_y = -goal_half_width;
+    let positive_y = goal_half_width;
+    [
+        (
+            Vec3::new(positive_x, negative_y, 0.0),
+            Vec3::new(positive_x, negative_y, goal_height),
+        ),
+        (
+            Vec3::new(positive_x, positive_y, 0.0),
+            Vec3::new(positive_x, positive_y, goal_height),
+        ),
+        (
+            Vec3::new(positive_x, negative_y, goal_height),
+            Vec3::new(positive_x, positive_y, goal_height),
+        ),
+        (
+            Vec3::new(negative_x, negative_y, 0.0),
+            Vec3::new(negative_x, negative_y, goal_height),
+        ),
+        (
+            Vec3::new(negative_x, positive_y, 0.0),
+            Vec3::new(negative_x, positive_y, goal_height),
+        ),
+        (
+            Vec3::new(negative_x, negative_y, goal_height),
+            Vec3::new(negative_x, positive_y, goal_height),
+        ),
+    ]
+}
+
+fn apply_contact_impulse(
+    velocity: &mut Vec3,
+    spin: &mut Vec3,
+    normal: Vec3,
+    radius: f32,
+    restitution: f32,
+) {
+    let inward_speed = velocity.dot(normal);
+    if inward_speed >= 0.0 {
+        return;
+    }
+    let normal_delta = -(1.0 + restitution) * inward_speed;
+    *velocity += normal * normal_delta;
+
+    let contact_offset = -normal * radius;
+    let contact_velocity = *velocity + spin.cross(contact_offset);
+    let tangential_velocity = contact_velocity - normal * contact_velocity.dot(normal);
+    let tangential_speed = tangential_velocity.length();
+    let friction_limit = normal_delta * 0.25;
+    let friction_delta = if tangential_speed > friction_limit && tangential_speed > 1.0e-6 {
+        tangential_velocity * (friction_limit / tangential_speed)
+    } else {
+        tangential_velocity
+    };
+    *velocity -= friction_delta;
+    let inertia_per_mass = 0.4 * radius * radius;
+    *spin += contact_offset.cross(-friction_delta) / inertia_per_mass;
+}
+
+fn swept_sphere_capsule_contact(
+    path_start: Vec3,
+    path_end: Vec3,
+    capsule_start: Vec3,
+    capsule_end: Vec3,
+    combined_radius: f32,
+) -> Option<(Vec3, Vec3)> {
+    let path_delta = path_end - path_start;
+    let (path_t, capsule_t, closest_path, closest_capsule) =
+        closest_segment_points(path_start, path_end, capsule_start, capsule_end);
+    let separation = closest_path - closest_capsule;
+    let distance_squared = separation.length_squared();
+    if distance_squared >= combined_radius * combined_radius {
+        return None;
+    }
+
+    let capsule_axis = (capsule_end - capsule_start).normalize_or_zero();
+    let closest_to_end = capsule_t.min(1.0 - capsule_t);
+    let path_perpendicular = if closest_to_end > 1.0e-5 {
+        path_delta - capsule_axis * path_delta.dot(capsule_axis)
+    } else {
+        path_delta
+    };
+    let perpendicular_length = path_perpendicular.length();
+    let contact_t = if perpendicular_length > 1.0e-6 {
+        let approach = (combined_radius * combined_radius - distance_squared).sqrt();
+        (path_t - approach / perpendicular_length).clamp(0.0, path_t)
+    } else {
+        path_t
+    };
+    let contact_position = path_start + path_delta * contact_t;
+    let segment_delta = capsule_end - capsule_start;
+    let segment_length_squared = segment_delta.length_squared();
+    let contact_capsule_t = if segment_length_squared > 1.0e-8 {
+        ((contact_position - capsule_start).dot(segment_delta) / segment_length_squared)
+            .clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let contact_capsule = capsule_start + segment_delta * contact_capsule_t;
+    let contact_separation = contact_position - contact_capsule;
+    let normal = if contact_separation.length_squared() > 1.0e-10 {
+        contact_separation.normalize()
+    } else {
+        -path_perpendicular.normalize_or_zero()
+    };
+    let normal = if normal.length_squared() > 0.5 {
+        normal
+    } else {
+        Vec3::X
+    };
+    Some((contact_position, normal))
+}
+
+fn closest_segment_points(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (f32, f32, Vec3, Vec3) {
+    let first = p1 - p0;
+    let second = q1 - q0;
+    let offset = p0 - q0;
+    let a = first.length_squared();
+    let e = second.length_squared();
+    let f = second.dot(offset);
+
+    let (mut s, mut t);
+    if a <= 1.0e-8 && e <= 1.0e-8 {
+        s = 0.0;
+        t = 0.0;
+    } else if a <= 1.0e-8 {
+        s = 0.0;
+        t = (f / e).clamp(0.0, 1.0);
+    } else {
+        let c = first.dot(offset);
+        if e <= 1.0e-8 {
+            t = 0.0;
+            s = (-c / a).clamp(0.0, 1.0);
+        } else {
+            let b = first.dot(second);
+            let denominator = a * e - b * b;
+            s = if denominator.abs() > 1.0e-8 {
+                ((b * f - c * e) / denominator).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+        }
+    }
+    (s, t, p0 + first * s, q0 + second * t)
+}

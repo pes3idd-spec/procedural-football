@@ -33,6 +33,13 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Keep the required authored move/keeper clip catalogue, complete transition/state machine, masked/additive layers, joint limits, kick-contact events and GPU skinning explicitly open; do not report M3 complete on this slice alone.
 - Group the three joint indices used by pose-level two-bone IK in a `TwoBoneChain` descriptor instead of suppressing strict Clippy's argument-count lint; the descriptor makes limb topology explicit at call sites.
 
+### M4 goal-frame physics slice
+
+- Represent the six goal-frame members as custom capsule segments with 0.06 m radius and 0.72 restitution. Sweep the ball's per-step path against them so frame contacts are not missed when the ball travels farther than the frame diameter in one 120 Hz tick.
+- Treat `goal_width` as the post-center separation used by the current procedural goals. Register a goal only when the ball center crosses the goal plane by one ball radius; interpolate the crossing point and require clearance from the post and crossbar radii.
+- Track angular velocity in deterministic match state; derive bounded sidespin from lateral pass/shot input, apply quadratic air drag and capped Magnus acceleration while airborne, and apply a friction-limited tangential impulse to velocity and spin on impacts. Spin/contact coefficients are functional approximations, not validated or calibrated against measured football data.
+- Keep net absorption/ripple, possession-based receiving/dribbling, stats- and contact-timed kicks, and animation events out of this bounded slice; they remain explicit M4 work.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
