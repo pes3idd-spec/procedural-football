@@ -599,9 +599,7 @@ impl Match {
         self.restart = None;
         self.phase = MatchPhase::SecondHalf;
         self.half_time = 0.0;
-        self.kick_controller.cancel_for_dead_ball(input);
-        self.switch_latched = input.switch_player;
-        self.assign_restart_possession(Side::Away);
+        self.start_kickoff(Side::Away, input);
     }
 
     /// Advances exactly one fixed timestep using the provided input.

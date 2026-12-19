@@ -185,11 +185,15 @@ fn advance_to_second_half(game: &mut Match) {
     let steps = (game.settings.half_seconds / game.settings.fixed_dt).ceil() as usize + 2;
     for _ in 0..steps {
         if game.phase == MatchPhase::SecondHalf {
-            return;
+            break;
         }
         game.step(Input::default()).expect("advance match phase");
     }
     assert_eq!(game.phase, MatchPhase::SecondHalf);
+    while game.restart.is_some() {
+        game.step(Input::default())
+            .expect("complete second-half kickoff");
+    }
 }
 
 #[test]
@@ -783,7 +787,7 @@ fn teams_clock_and_control_contract() {
     })
     .expect("step");
     assert_eq!(game.controlled_player, 10);
-    for _ in 0..20 {
+    for _ in 0..(RESTART_PAUSE_TICKS + 20) {
         game.step(Input {
             switch_player: false,
             ..Input::default()
@@ -825,8 +829,33 @@ fn halftime_switches_ends_and_starts_second_half_with_away_possession() {
 
     assert_eq!(game.phase, MatchPhase::SecondHalf);
     assert_eq!(game.state_hash(), twin.state_hash());
-    assert_eq!(game.possession.map(|owner| owner.side), Some(Side::Away));
-    assert_eq!(game.last_touch, game.possession);
+    let kickoff = game.restart.expect("Away kickoff setup");
+    assert_eq!(kickoff.kind, RestartKind::KickOff);
+    assert_eq!(kickoff.awarded_to, Side::Away);
+    assert_eq!(kickoff.ticks_remaining, RESTART_PAUSE_TICKS - 1);
+    assert_eq!(game.away[9].position, Vec3::ZERO);
+    assert_eq!(game.possession, None);
+    assert_eq!(game.last_touch, None);
+    for player in game.home.iter().chain(game.away.iter()) {
+        if player.side == Side::Away && player.id == 9 {
+            continue;
+        }
+        let distance_from_center = Vec3::new(player.position.x, player.position.y, 0.0).length();
+        assert!(distance_from_center >= 9.15);
+        assert!(player.position.x * game.attacking_sign(player.side) <= -9.15);
+    }
+    while game.restart.is_some() {
+        game.step(Input::default())
+            .expect("count down Away kickoff");
+        twin.step(Input::default())
+            .expect("count down deterministic Away kickoff");
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert_eq!(game.half_time, 0.0);
+    }
+    let owner = game.possession.expect("Away receives second-half kickoff");
+    assert_eq!(owner.side, Side::Away);
+    assert_eq!(owner.player_id, 9);
+    assert_eq!(game.last_touch, Some(owner));
     for (player, original_x) in game.home.iter().zip(home_formation_x) {
         assert_eq!(player.home_position.x, -original_x);
     }

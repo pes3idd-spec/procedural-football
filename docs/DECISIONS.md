@@ -65,11 +65,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 ### M5 halftime and end-switch slice
 
-- Stop the simulation on the first-half boundary in `HalfTime`; begin the second half on the next fixed-step call. Flip each player's position, velocity and formation anchor across the pitch, reset the ball at midfield, and give the nearest Away player simplified restart possession. Hash the switched-end flag and use each team's current attack direction for AI positioning, keeper positioning, keyboard shots, goal attribution and goal-line restart awards. This implements deterministic side switching, not a first-half kickoff procedure, a referee sequence, or a full restart animation/release flow; the halftime break is currently one simulation step.
+- Stop the simulation on the first-half boundary in `HalfTime`; begin the second half on the next fixed-step call. Flip each player's position, velocity and formation anchor across the pitch, then use the Away 60-tick kickoff setup after the ends switch. Hash the switched-end flag and use each team's current attack direction for AI positioning, keeper positioning, keyboard shots, goal attribution and goal-line restart awards. The halftime break is currently one simulation step; referee sequencing and dedicated restart animation/release flows remain open.
 
-### M5 opening kickoff slice
+### M5 kickoff setup slice
 
-- Start the match with a 60-fixed-tick kickoff setup. Put Home player ID 9 (the controlled forward) at midfield and place every other player in their own half at least 9.4 m from the spot, outside the 9.15 m center circle. Keep the ball at midfield and pause the match clock until the setup ends; then assign kickoff possession to the nearest Home player, which is the designated taker. Kickoff is represented as a restart but is not counted as a throw-in, corner or goal kick. The user starts the first pass or shot through the existing authored `ball_contact` event. This closes only the opening setup: there is no second-half Away kickoff sequence, throw-in animation/throw action, dedicated corner/goal-kick release, or referee whistle flow yet.
+- Use a 60-fixed-tick kickoff setup at both half starts. Put Home player ID 9 at midfield for the opening kick and Away player ID 9 there after the halftime end switch; place every other player in their own half at least 9.4 m from the spot and outside the 9.15 m center circle. Keep the ball at midfield and pause the match clock until each setup ends, then assign possession to the kicking side. Kickoffs are not counted as throw-ins, corners or goal kicks; user pass/shot and limited AI kick effects use the authored `ball_contact` event. This covers both lineup/countdown setups, not the remaining referee whistle flow or dedicated throw-in/corner/goal-kick releases.
 
 ### M5 limited AI kick-decision slice
 
