@@ -370,7 +370,9 @@ pub struct Match {
     pub last_touch: Option<Possession>,
     /// Active out-of-play restart countdown, if any.
     pub restart: Option<RestartState>,
-    throw_in_taker: Option<Possession>,
+    restart_taker: Option<Possession>,
+    restart_taker_since_step: Option<u64>,
+    kickoff_taker: Option<Possession>,
     pending_advantage: Option<PendingAdvantage>,
     pending_restart: Option<RestartState>,
     pending_kickoff: Option<Side>,
@@ -466,7 +468,9 @@ impl Match {
             possession: None,
             last_touch: None,
             restart: None,
-            throw_in_taker: None,
+            restart_taker: None,
+            restart_taker_since_step: None,
+            kickoff_taker: None,
             pending_advantage: None,
             pending_restart: None,
             pending_kickoff: None,
@@ -634,7 +638,9 @@ impl Match {
             self.record_stoppage_pause(RESTART_PAUSE_TICKS);
         }
         self.possession = None;
-        self.throw_in_taker = None;
+        self.restart_taker = None;
+        self.restart_taker_since_step = None;
+        self.kickoff_taker = None;
         self.pending_advantage = None;
         self.pending_pass = None;
         self.offside_candidates = [0; 2];
@@ -726,7 +732,9 @@ impl Match {
         self.pending_pass = None;
         self.offside_candidates = [0; 2];
         self.pending_restart = None;
-        self.throw_in_taker = None;
+        self.restart_taker = None;
+        self.restart_taker_since_step = None;
+        self.kickoff_taker = None;
         self.pending_advantage = None;
         self.pending_kickoff = None;
         self.goal_pause = 0;
@@ -893,6 +901,9 @@ impl Match {
             }
             if restart_finished {
                 self.assign_restart_possession(restart.awarded_to, restart.position);
+                if restart.kind == RestartKind::KickOff {
+                    self.kickoff_taker = self.possession;
+                }
                 if restart.kind != RestartKind::KickOff {
                     self.pending_restart = Some(restart);
                 }
@@ -1034,7 +1045,15 @@ impl Match {
         add(&mut h, u64::from(self.restart_release_latched));
         add(&mut h, u64::from(self.tackle_latched));
         add(&mut h, u64::from(self.slide_tackle_latched));
-        if let Some(taker) = self.throw_in_taker {
+        if let Some(taker) = self.restart_taker {
+            add(&mut h, 1);
+            add(&mut h, taker.side.index() as u64);
+            add(&mut h, taker.player_id as u64);
+            add(&mut h, self.restart_taker_since_step.unwrap_or(0));
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(taker) = self.kickoff_taker {
             add(&mut h, 1);
             add(&mut h, taker.side.index() as u64);
             add(&mut h, taker.player_id as u64);

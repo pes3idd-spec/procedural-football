@@ -121,7 +121,9 @@ impl Match {
         self.ball.velocity = direction * horizontal_speed + Vec3::Z * vertical_speed;
         self.ball.spin = Vec3::ZERO;
         self.last_touch = Some(owner);
-        self.throw_in_taker = (restart.kind == RestartKind::ThrowIn).then_some(owner);
+        self.restart_taker = Some(owner);
+        self.restart_taker_since_step = Some(self.steps);
+        self.kickoff_taker = None;
         self.possession = None;
         self.pending_pass = None;
         self.pending_restart = None;

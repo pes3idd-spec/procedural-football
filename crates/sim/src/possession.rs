@@ -172,7 +172,21 @@ impl Match {
         {
             return true;
         }
-        if self.throw_in_taker == Some(touch) {
+        if let Some(kickoff_taker) = self.kickoff_taker.take() {
+            if kickoff_taker == touch {
+                self.restart_taker = Some(touch);
+                self.restart_taker_since_step = Some(self.steps);
+                self.last_touch = Some(touch);
+                return false;
+            }
+            self.restart_taker = None;
+            self.restart_taker_since_step = None;
+        }
+        if self.restart_taker == Some(touch) {
+            if self.restart_taker_since_step == Some(self.steps) {
+                self.last_touch = Some(touch);
+                return false;
+            }
             self.last_touch = Some(touch);
             let field_x = self.settings.field_length * 0.5;
             let field_y = self.settings.field_width * 0.5;
@@ -189,7 +203,8 @@ impl Match {
             );
             return true;
         }
-        self.throw_in_taker = None;
+        self.restart_taker = None;
+        self.restart_taker_since_step = None;
         self.last_touch = Some(touch);
         false
     }

@@ -17,6 +17,9 @@ fn live_match(seed: u64, settings: Settings) -> Result<Match, SimError> {
     assert!(game.restart.is_none());
     game.possession = None;
     game.last_touch = None;
+    game.restart_taker = None;
+    game.restart_taker_since_step = None;
+    game.kickoff_taker = None;
     game.pending_pass = None;
     game.ball.position = Vec3::new(0.0, 0.0, game.ball.radius);
     game.ball.velocity = Vec3::ZERO;
@@ -2467,15 +2470,15 @@ fn slide_tackle_inside_penalty_area_awards_and_releases_a_penalty_in_both_direct
     }
 }
 
-fn released_home_throw_in(seed: u64) -> (Match, Possession) {
+fn released_home_restart(seed: u64, kind: RestartKind) -> (Match, Possession) {
     let mut game = live_match(seed, quick()).expect("valid settings");
     let taker = Possession {
         side: Side::Home,
         player_id: game.home[game.controlled_player].id,
     };
-    let position = Vec3::new(0.0, game.settings.field_width * 0.5, game.ball.radius);
+    let position = Vec3::new(0.0, 0.0, game.ball.radius);
     let restart = RestartState {
-        kind: RestartKind::ThrowIn,
+        kind,
         awarded_to: taker.side,
         position,
         ticks_remaining: 0,
@@ -2489,11 +2492,12 @@ fn released_home_throw_in(seed: u64) -> (Match, Possession) {
         ..Input::default()
     })
     .expect("release throw-in");
-    assert_eq!(game.throw_in_taker, Some(taker));
+    assert_eq!(game.restart_taker, Some(taker));
+    game.steps = game.steps.saturating_add(1);
     (game, taker)
 }
 
-fn isolate_throw_in_taker(game: &mut Match, taker: Possession) {
+fn isolate_restart_taker(game: &mut Match, taker: Possession) {
     for player in game.home.iter_mut().chain(game.away.iter_mut()) {
         if player.side == taker.side && player.id == taker.player_id {
             player.position = Vec3::ZERO;
@@ -2505,45 +2509,64 @@ fn isolate_throw_in_taker(game: &mut Match, taker: Possession) {
 }
 
 #[test]
-fn thrower_double_touch_on_control_awards_deterministic_indirect_free_kick() {
-    let (mut game, taker) = released_home_throw_in(3100);
-    isolate_throw_in_taker(&mut game, taker);
-    game.ball.position = Vec3::new(0.5, 0.0, game.ball.radius);
-    game.ball.velocity = Vec3::ZERO;
-    let mut twin = game.clone();
+fn restart_taker_double_touch_on_control_awards_deterministic_indirect_free_kick() {
+    let restart_kinds = [
+        RestartKind::ThrowIn,
+        RestartKind::Corner,
+        RestartKind::GoalKick,
+        RestartKind::IndirectFreeKick,
+        RestartKind::DirectFreeKick,
+        RestartKind::Penalty,
+    ];
+    for (index, kind) in restart_kinds.into_iter().enumerate() {
+        let (mut game, taker) = released_home_restart(3100 + index as u64, kind);
+        isolate_restart_taker(&mut game, taker);
+        game.ball.position = Vec3::new(0.5, 0.0, game.ball.radius);
+        game.ball.velocity = Vec3::ZERO;
+        let mut twin = game.clone();
 
-    game.resolve_player_ball_collisions(Input::default());
-    twin.resolve_player_ball_collisions(Input::default());
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
 
-    assert_eq!(game.state_hash(), twin.state_hash());
-    let restart = game.restart.expect("double-touch indirect free kick");
-    assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
-    assert_eq!(restart.awarded_to, taker.side.opponent());
-    assert_eq!(restart.position, Vec3::new(0.5, 0.0, game.ball.radius));
-    assert_eq!(game.stats.indirect_free_kicks, 1);
-    assert_eq!(game.possession, None);
-    assert_eq!(game.throw_in_taker, None);
+        assert_eq!(game.state_hash(), twin.state_hash());
+        let restart = game.restart.expect("double-touch indirect free kick");
+        assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+        assert_eq!(restart.awarded_to, taker.side.opponent());
+        assert_eq!(restart.position, Vec3::new(0.5, 0.0, game.ball.radius));
+        assert_eq!(game.stats.indirect_free_kicks, 1);
+        assert_eq!(game.possession, None);
+        assert_eq!(game.restart_taker, None);
+    }
 }
 
 #[test]
-fn thrower_double_touch_on_physical_deflection_awards_indirect_free_kick() {
-    let (mut game, taker) = released_home_throw_in(3101);
-    isolate_throw_in_taker(&mut game, taker);
-    game.ball.position = Vec3::new(0.2, 0.0, 0.2);
-    game.ball.velocity = Vec3::new(20.0, 0.0, 0.0);
+fn restart_taker_double_touch_on_physical_deflection_awards_indirect_free_kick() {
+    for (index, kind) in [
+        RestartKind::ThrowIn,
+        RestartKind::Corner,
+        RestartKind::GoalKick,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (mut game, taker) = released_home_restart(3110 + index as u64, kind);
+        isolate_restart_taker(&mut game, taker);
+        game.ball.position = Vec3::new(0.2, 0.0, 0.2);
+        game.ball.velocity = Vec3::new(20.0, 0.0, 0.0);
 
-    game.resolve_player_ball_collisions(Input::default());
+        game.resolve_player_ball_collisions(Input::default());
 
-    let restart = game.restart.expect("deflection double-touch whistle");
-    assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
-    assert_eq!(restart.awarded_to, taker.side.opponent());
-    assert_eq!(game.stats.indirect_free_kicks, 1);
+        let restart = game.restart.expect("deflection double-touch whistle");
+        assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+        assert_eq!(restart.awarded_to, taker.side.opponent());
+        assert_eq!(game.stats.indirect_free_kicks, 1);
+    }
 }
 
 #[test]
-fn thrower_can_play_again_after_another_player_touches_the_throw_in() {
-    let (mut game, taker) = released_home_throw_in(3102);
-    isolate_throw_in_taker(&mut game, taker);
+fn restart_taker_can_play_again_after_another_player_touches_the_ball() {
+    let (mut game, taker) = released_home_restart(3120, RestartKind::DirectFreeKick);
+    isolate_restart_taker(&mut game, taker);
     let first_player = Possession {
         side: Side::Away,
         player_id: 2,
@@ -2555,7 +2578,7 @@ fn thrower_can_play_again_after_another_player_touches_the_throw_in() {
     game.resolve_player_ball_collisions(Input::default());
 
     assert_eq!(game.possession, Some(first_player));
-    assert_eq!(game.throw_in_taker, None);
+    assert_eq!(game.restart_taker, None);
     assert!(game.restart.is_none());
 
     game.possession = None;
@@ -2570,9 +2593,9 @@ fn thrower_can_play_again_after_another_player_touches_the_throw_in() {
 }
 
 #[test]
-fn event_timed_kick_by_thrower_is_also_a_double_touch() {
-    let (mut game, taker) = released_home_throw_in(3103);
-    isolate_throw_in_taker(&mut game, taker);
+fn event_timed_kick_by_restart_taker_is_also_a_double_touch() {
+    let (mut game, taker) = released_home_restart(3121, RestartKind::ThrowIn);
+    isolate_restart_taker(&mut game, taker);
     game.controlled_player = taker.player_id;
     game.pending_pass = Some(PassOrigin {
         side: taker.side,
@@ -2598,6 +2621,54 @@ fn event_timed_kick_by_thrower_is_also_a_double_touch() {
 
     let restart = game.restart.expect("event-timed second-touch whistle");
     assert_eq!(game.state_hash(), twin.state_hash());
+    assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+    assert_eq!(restart.awarded_to, taker.side.opponent());
+    assert_eq!(game.stats.indirect_free_kicks, 1);
+}
+
+#[test]
+fn kickoff_kicker_double_touch_is_whistled_and_hashed_deterministically() {
+    let mut game = super::Match::new(3122, quick()).expect("valid settings");
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default())
+            .expect("complete kickoff countdown");
+    }
+    let taker = game.possession.expect("kickoff taker receives the ball");
+    assert_eq!(game.kickoff_taker, Some(taker));
+    let mut changed = game.clone();
+    changed.kickoff_taker = None;
+    assert_ne!(changed.state_hash(), game.state_hash());
+
+    let contact_steps = kick_contact_steps(&game);
+    let mut twin = game.clone();
+    for _ in 0..contact_steps {
+        let input = Input {
+            pass: true,
+            ..Input::default()
+        };
+        game.step(input)
+            .expect("advance kickoff pass to ball contact");
+        twin.step(input)
+            .expect("advance deterministic kickoff pass to contact");
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+    assert_eq!(game.kickoff_taker, None);
+    assert_eq!(game.restart_taker, Some(taker));
+    let mut changed = game.clone();
+    changed.restart_taker = None;
+    assert_ne!(changed.state_hash(), game.state_hash());
+
+    isolate_restart_taker(&mut game, taker);
+    game.steps = game.steps.saturating_add(1);
+    game.ball.position = Vec3::new(0.5, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    let mut twin = game.clone();
+    game.resolve_player_ball_collisions(Input::default());
+    twin.resolve_player_ball_collisions(Input::default());
+    assert_eq!(game.state_hash(), twin.state_hash());
+    let restart = game
+        .restart
+        .expect("kickoff double-touch indirect free kick");
     assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
     assert_eq!(restart.awarded_to, taker.side.opponent());
     assert_eq!(game.stats.indirect_free_kicks, 1);
@@ -2694,13 +2765,20 @@ fn stoppage_time_extends_period_and_resets_at_halftime() {
 }
 
 #[test]
-fn throw_in_second_touch_restriction_participates_in_state_hash() {
+fn restart_taker_and_kickoff_taker_restrictions_participate_in_state_hash() {
     let base = live_match(3104, quick()).expect("valid settings");
     let mut restricted = base.clone();
-    restricted.throw_in_taker = Some(Possession {
+    restricted.restart_taker = Some(Possession {
         side: Side::Away,
         player_id: 8,
     });
 
     assert_ne!(restricted.state_hash(), base.state_hash());
+
+    let mut kickoff = base.clone();
+    kickoff.kickoff_taker = Some(Possession {
+        side: Side::Home,
+        player_id: 9,
+    });
+    assert_ne!(kickoff.state_hash(), base.state_hash());
 }
