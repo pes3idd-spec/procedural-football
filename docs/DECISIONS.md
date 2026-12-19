@@ -77,7 +77,7 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 ### M5 restart control handoff
 
-- When a restart countdown gives the nearest awarded-side player possession, also select that taker for human control if Home is awarded. Keep the current Home selection when Away is awarded. This connects the dead-ball award to user input without claiming a dedicated throw-in, corner or goal-kick release.
+- When a restart countdown gives the nearest awarded-side player possession, stage that taker 0.58 m behind the restart spot along the team attack direction and clear its velocity; the normal possession sync then attaches the ball beside the taker on the first live step, subject to player pitch bounds. Also select that taker for human control if Home is awarded; keep the current Home selection when Away is awarded. This makes restart possession reachable without claiming a dedicated throw-in, corner or goal-kick release.
 
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 

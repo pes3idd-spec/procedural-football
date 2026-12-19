@@ -1147,7 +1147,7 @@ fn high_speed_touchline_exit_awards_one_throw_in_and_pauses_match_clock() {
 }
 
 #[test]
-fn awarded_home_restart_selects_nearest_player_for_control() {
+fn awarded_home_restart_positions_and_selects_nearest_taker() {
     let mut game = live_match(133, quick()).expect("valid settings");
     let field_y = game.settings.field_width * 0.5;
     for player in &mut game.home {
@@ -1185,6 +1185,14 @@ fn awarded_home_restart_selects_nearest_player_for_control() {
     );
     assert_eq!(game.controlled_player, 4);
     assert_eq!(game.controlled().map(|player| player.id), Some(taker_id));
+    assert!((game.home[4].position.x - (restart.position.x - 0.58)).abs() < 0.001);
+    let restart_y = restart.position.y.clamp(-field_y + 0.5, field_y - 0.5);
+    assert!((game.home[4].position.y - restart_y).abs() < 0.001);
+
+    game.step(Input::default())
+        .expect("attach the ball to the staged restart taker");
+    assert!((game.ball.position.x - restart.position.x).abs() < 0.001);
+    assert!((game.ball.position.y - restart_y).abs() < 0.001);
 }
 
 #[test]
