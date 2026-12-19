@@ -2,6 +2,8 @@
 
 ## [0.1.0] — M0 prerelease (2026-12-19)
 
+**Release assets:** [GitHub prerelease](https://github.com/pes3idd-spec/procedural-football/releases/tag/v0.1.0) · [Windows x64 ZIP](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip) · [SHA-256 file](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip.sha256)
+
 - Established the pinned Rust 1.97.1 Cargo workspace with seven focused crates and a committed workspace lockfile.
 - Added procedural football pitch, stadium shell, low-poly players, goals, ball and pixel-style HUD geometry.
 - Added deterministic 120 Hz 11-v-11 simulation, basic player control/AI, match clock and score tracking.

@@ -1,6 +1,6 @@
 # Known limitations
 
-This build is a playable prototype and engineering foundation, not the requested complete football game. Its tested properties are the local Rust tests and headless simulation plus the Windows CI checks reported in `PROGRESS.md`. CI built the Windows release executable, generated a valid screenshot PNG and uploaded the package; a tagged prerelease and interactive playthrough on a user's GPU are still pending.
+The published `v0.1.0` is a playable prototype and engineering foundation, not the requested complete football game. Local Rust tests and headless simulation plus Windows CI and the release workflow passed as described in `PROGRESS.md`. The release ZIP and SHA-256 were downloaded and verified; an interactive playthrough on a user's GPU and the complete v1.0 feature set remain outstanding.
 
 ## Rendering and assets
 
@@ -27,8 +27,8 @@ This build is a playable prototype and engineering foundation, not the requested
 
 ## Delivery and verification
 
-- The public GitHub repository has bootstrap commit `adf813c` on `main`; PR #1 (`fix/windows-ci-clippy`) is open at `c52d923`. Both push and PR Windows CI runs passed; the run verified formatting, Clippy, workspace tests, the 90-minute smoke test, screenshot PNG generation, release build, package creation and artifact upload. The uploaded ZIP was inspected and contains `football.exe`, `README.md` and `LICENSE`. PR merge and the v0.1.0 prerelease are still pending; no v1.0 tag exists.
-- Linux validation passed locally. Windows CI verified the native `x86_64-pc-windows-msvc` build, and the uploaded ZIP contents were checked. The final tagged release executable has not yet been downloaded and inspected.
-- The repository was empty at project start, so the bootstrap commit had to establish `main` directly. Subsequent change is now being handled on a dedicated branch and pull request; continue milestone work through branches and green PRs.
+- The public GitHub repository has bootstrap commit `adf813c` on `main`; PR #1 was squash-merged as `dbc7741` after green Windows CI. The [v0.1.0 prerelease](https://github.com/pes3idd-spec/procedural-football/releases/tag/v0.1.0) is published with the [Windows ZIP](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip) and [SHA-256 file](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip.sha256). Both CI and the tag release workflow passed; the downloaded ZIP's SHA-256 validated and it contains `football.exe`, `README.md` and `LICENSE`. No v1.0 tag exists.
+- Linux validation passed locally. Windows CI verified the native `x86_64-pc-windows-msvc` build; the tagged archive was downloaded, its checksum checked, and its contents listed. It was not launched interactively in this Linux sandbox.
+- The repository was empty at project start, so the bootstrap commit had to establish `main` directly. Subsequent changes have used dedicated branches and green pull requests; continue milestone work the same way.
 
 These are explicit cuts, not implemented features. They remain open work rather than TODO stubs disguised as completion.
