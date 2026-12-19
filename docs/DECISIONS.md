@@ -66,7 +66,7 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 ### M5 goalkeeper body-save slice
 
 - Reuse the existing swept closest-segment math to resolve fast (>8 m/s goalward X component) ball paths against the active keeper's upright body capsule (0.42 m radius, 0.35–1.85 m above the pitch). Push the ball to the capsule surface and apply a 0.35-restitution contact impulse; if any goalward velocity remains, reflect that component back into play. Skip dismissed keepers and balls already beyond the keeper's goal-side plane.
-- Count Home/Away body-block saves in `Statistics` and deterministic state hashing, and record the keeper as last touch so subsequent goal-line restarts use the correct award. A keeper's throw-in second-touch restriction still routes through the existing touch handler. Slow balls remain subject to ordinary possession control.
+- Count Home/Away body-block saves in `Statistics` and deterministic state hashing, and record the keeper as last touch so subsequent goal-line restarts use the correct award. Keeper contacts use the shared live-touch handler, including the restart double-touch restriction. Slow balls remain subject to ordinary possession control.
 - This is a deterministic, upright body-block approximation, not a glove catch, dive, rushing save, distribution decision, penalty-specific save, or keeper animation/IK. The contact radius, speed threshold and restitution are first-pass tuning values, not visually or empirically calibrated.
 
 ### M5 halftime and end-switch slice
@@ -141,10 +141,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Launch the ball from `restart.position + Vec3::Z * 1.95` with a deterministic 9 m/s horizontal, 5.5 m/s upward profile, directed inward with a small attacking-direction component. The elevated release is an overhead-style playable throw, not an authored two-handed animation.
 - Full foot-fault/lifting calls, retake rules and a dedicated throw-in animation remain open M5 work; the bounded second-touch whistle is recorded below.
 
-### M5 throw-in second-touch whistle
+### M5 restart and kickoff double-touch whistle
 
-- On release, record the throw-in taker in deterministic match state. If that same player next regains control, physically deflects the ball, or makes an event-timed close-control kick before any other player touches it, award an indirect free kick to the opponents at the clamped contact position.
-- Clear the restriction after another player's recorded touch or any new dead-ball transition, and include the active taker's side and stable player ID in the match hash. This covers the simulator's current control, deflection and kick-contact routes; it is not a full throw-in procedure, foot-fault/lifting adjudication, retake rule, or dedicated referee/throw animation.
+- On release of a throw-in, corner, goal kick, direct or indirect free kick, or penalty, record the restart taker. For the opening and second-half kickoffs, track the kicker's first live touch and then apply the same restriction. If that same player next regains control, physically deflects the ball, or makes an event-timed kick before another player touches the ball, award an indirect free kick to the opponents at the clamped contact position.
+- Clear the restriction after another player's recorded touch or a new dead-ball transition. Hash the active taker and the first-touch simulation step; the step guard prevents a collision later in the same kickoff tick from being misclassified as a second touch. The implementation covers the simulator's live-touch routes, including goalkeeper body contacts, but is not a full referee sequence, dedicated set-piece animation, or complete restart-law model.
 
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
