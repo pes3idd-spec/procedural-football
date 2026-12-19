@@ -32,4 +32,4 @@ GitHub Actions targets `x86_64-pc-windows-msvc` on `windows-latest`. Desktop rel
 
 ## Deliberate current simplifications
 
-This is a prototype architecture, not a completed simulation or renderer. The renderer currently uses low-poly static/generated meshes and a simple following camera, not a full skinned-character pipeline, shadow map, multi-camera system or high-performance crowd instancing. The simulator currently covers a deliberately small subset of football rules. These features and their present state are listed in [known limitations](KNOWN_LIMITATIONS.md).
+This is a prototype architecture, not a completed simulation or renderer. The renderer has a directional shadow map and dynamically deformed rear-net strands, but still uses low-poly generated meshes, CPU skinning only for the controlled player, a simple following camera, no multi-camera system and no high-performance crowd instancing. The simulator currently covers a deliberately small subset of football rules; net strands are visual only and do not absorb or collide with the ball. These features and their present state are listed in [known limitations](KNOWN_LIMITATIONS.md).
