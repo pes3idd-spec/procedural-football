@@ -107,6 +107,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Prioritize the existing shot rule for an AI outfielder within 22 m of goal and within 16 m of the pitch center. Outside that shot zone, let a non-goalkeeper retain possession and continue toward the attacking goal when no active opponent is within 5.5 m; request the existing event-timed pass when an active opponent is at or inside that planar distance. Keep AI goalkeepers on the existing distribution path instead of dribbling.
 - This is a single deterministic pressure threshold, not utility AI. It does not score dribble lanes, body orientation, support runs, formations, tactical transitions, difficulty or passing options against the pressure state. The 5.5 m threshold is an initial playability choice, not calibrated balance data.
 
+### M5 AI emergency clearance
+
+- Preserve the existing shot priority, then let a non-goalkeeper AI carrier clear only when it is within its own penalty area (`0..=16.5 m` from its own goal line and `|y| <= 20.15 m`) and an active opponent is within 3.0 m. Outside those conditions, keep the existing 5.5 m pass/carry rule; goalkeepers continue to distribute.
+- Reuse the short-kick animation and authored `ball_contact` event rather than applying the effect when the decision is made. At contact, launch the ball at 22 m/s along the team's attacking direction and 4 m/s upward. The trigger and launch values are deterministic initial choices, not calibrated football-balance values; this is not a dedicated clearance animation or a full AI utility model.
+
 ### M5 restart control handoff
 
 - When a restart countdown gives the nearest awarded-side player possession, stage that taker 0.58 m behind the restart spot along the team attack direction and clear its velocity; the normal possession sync then attaches the ball beside the taker on the first live step, subject to player pitch bounds. Also select that taker for human control if Home is awarded; keep the current Home selection when Away is awarded. This makes restart possession reachable without claiming a dedicated throw-in, corner or goal-kick release.
