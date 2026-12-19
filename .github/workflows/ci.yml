@@ -34,11 +34,15 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
+      - name: Build console-enabled smoke-test binary
+        run: cargo build --no-default-features -p football
+
       - name: Run 90-minute deterministic smoke test
         shell: pwsh
         run: |
+          $exe = Join-Path $PWD 'target/debug/football.exe'
           $timer = [System.Diagnostics.Stopwatch]::StartNew()
-          cargo run --release --no-default-features -p football -- --headless-sim --seed 1 --minutes 90
+          & $exe --headless-sim --seed 1 --minutes 90
           if ($LASTEXITCODE -ne 0) { throw "Headless simulation failed with exit code $LASTEXITCODE" }
           $timer.Stop()
           if ($timer.Elapsed.TotalSeconds -ge 60) { throw "Headless smoke test exceeded 60 seconds: $($timer.Elapsed.TotalSeconds)" }
@@ -47,7 +51,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $output = & cargo run --release --no-default-features -p football -- --screenshot dist/screenshot-smoke.png 2>&1
+          $exe = Join-Path $PWD 'target/debug/football.exe'
+          $output = & $exe --screenshot dist/screenshot-smoke.png 2>&1
           $exitCode = $LASTEXITCODE
           $output | ForEach-Object { Write-Host $_ }
           if ($exitCode -eq 0) {

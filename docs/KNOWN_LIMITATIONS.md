@@ -1,6 +1,6 @@
 # Known limitations
 
-This build is a playable prototype and engineering foundation, not the requested complete football game. Its tested properties are the local Rust tests and headless simulation reported in `PROGRESS.md`; no Windows build or interactive GPU capture has been verified yet.
+This build is a playable prototype and engineering foundation, not the requested complete football game. Its tested properties are the local Rust tests and headless simulation plus the Windows CI checks reported in `PROGRESS.md`. CI built the Windows release executable, generated a valid screenshot PNG and uploaded the package; a tagged prerelease and interactive playthrough on a user's GPU are still pending.
 
 ## Rendering and assets
 
@@ -8,7 +8,7 @@ This build is a playable prototype and engineering foundation, not the requested
 - A basic crowd-like collection of generated meshes is present, but not instanced or animated as a responsive crowd. The 60 FPS Intel UHD target has not been measured.
 - 4× MSAA and batched HUD rendering are present. Directional shadow maps/PCF, hemisphere lighting, tone mapping/fog/sky polish, GPU skeletal skinning and the requested performance profiler are not implemented.
 - Player geometry is a low-poly procedural model, not the complete 3k–6k-triangle anatomical player with all kit/hair/skin/goalkeeper variants and procedural number atlas. The `--viewer` flag currently only selects a viewer-labelled screen; it does not cycle through every model variant.
-- `--screenshot` uses hidden-window offscreen readback and attempts a fallback adapter, but no PNG has been generated in this display-less sandbox. Validate it on Windows/WARP or a machine with a graphics adapter. GPU capture should be skipped on test hosts where no compatible adapter exists.
+- `--screenshot` uses hidden-window offscreen readback and attempts a fallback adapter. No PNG is checked into the repository, but Windows CI generated a valid PNG and verified its signature after the HUD/depth pipeline fix. GPU capture should be skipped on test hosts where no compatible adapter exists.
 
 ## Animation and match simulation
 
@@ -27,8 +27,8 @@ This build is a playable prototype and engineering foundation, not the requested
 
 ## Delivery and verification
 
-- The public GitHub repository exists, but no project commit, branch, pull request, Windows Actions run, release artifact, prerelease or v1.0 tag has yet been produced.
-- Linux validation passed locally. Native `x86_64-pc-windows-msvc` compilation, Windows audio linkage, CI artifact ZIP contents, screenshot fallback/WARP, and the final downloaded executable remain to be verified.
-- The user-requested milestone branch/PR history has not been established because the repository was empty at the start of implementation. The first push must create a buildable baseline; subsequent milestone work should use dedicated branches and green pull requests.
+- The public GitHub repository has bootstrap commit `adf813c` on `main`; PR #1 (`fix/windows-ci-clippy`) is open at `c52d923`. Both push and PR Windows CI runs passed; the run verified formatting, Clippy, workspace tests, the 90-minute smoke test, screenshot PNG generation, release build, package creation and artifact upload. The uploaded ZIP was inspected and contains `football.exe`, `README.md` and `LICENSE`. PR merge and the v0.1.0 prerelease are still pending; no v1.0 tag exists.
+- Linux validation passed locally. Windows CI verified the native `x86_64-pc-windows-msvc` build, and the uploaded ZIP contents were checked. The final tagged release executable has not yet been downloaded and inspected.
+- The repository was empty at project start, so the bootstrap commit had to establish `main` directly. Subsequent change is now being handled on a dedicated branch and pull request; continue milestone work through branches and green PRs.
 
 These are explicit cuts, not implemented features. They remain open work rather than TODO stubs disguised as completion.
