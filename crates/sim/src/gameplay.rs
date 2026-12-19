@@ -15,6 +15,7 @@ const GOALKEEPER_RUSH_MAX_BALL_HEIGHT: f32 = 0.72;
 const AI_CHASE_DISTANCE: f32 = 22.0;
 const AI_SPRINT_DISTANCE: f32 = 2.0;
 const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
+const AI_PRIMARY_CHASE_RANGE: f32 = 19.0;
 
 /// Pass or shot action stored for one short-kick playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,10 +181,20 @@ impl Match {
         let dt = self.settings.fixed_dt;
         let home_attack_sign = self.attacking_sign(Side::Home);
         let away_attack_sign = self.attacking_sign(Side::Away);
+        let possession = self.possession;
         for (team_side, team, attack_sign) in [
             (Side::Home, &mut self.home, home_attack_sign),
             (Side::Away, &mut self.away, away_attack_sign),
         ] {
+            let team_ball_carrier = possession
+                .filter(|owner| owner.side == team_side)
+                .map(|owner| owner.player_id);
+            let primary_chaser = ai_primary_chaser(
+                team,
+                ball_pos,
+                possession.is_some_and(|owner| owner.side == team_side),
+                (team_side == Side::Home).then_some(controlled),
+            );
             for player in team.iter_mut() {
                 if player.sent_off {
                     player.velocity = Vec3::ZERO;
@@ -208,7 +219,14 @@ impl Match {
                             goalkeeper_rush_allowed,
                         )
                     } else {
-                        ai_target(player, ball_pos, length, attack_sign)
+                        ai_target(
+                            player,
+                            ball_pos,
+                            length,
+                            attack_sign,
+                            primary_chaser == Some(player.id)
+                                || team_ball_carrier == Some(player.id),
+                        )
                     };
                     let delta = target - player.position;
                     let sprinting = player.id != 0
@@ -568,12 +586,45 @@ pub(super) fn formation(id: usize) -> (f32, f32) {
     }
 }
 
-fn ai_target(player: &Player, ball: Vec3, length: f32, attack_sign: f32) -> Vec3 {
-    let is_nearest = (player.position - ball).length() < 19.0;
-    if is_nearest {
+pub(super) fn ai_primary_chaser(
+    team: &[Player],
+    ball: Vec3,
+    team_has_possession: bool,
+    human_controlled_player: Option<usize>,
+) -> Option<usize> {
+    if team_has_possession {
+        return None;
+    }
+    let ball_ground = Vec3::new(ball.x, ball.y, 0.0);
+    team.iter()
+        .filter(|player| {
+            player.id != 0 && !player.sent_off && Some(player.id) != human_controlled_player
+        })
+        .filter_map(|player| {
+            let distance_squared = (player.position - ball_ground).length_squared();
+            (distance_squared < AI_PRIMARY_CHASE_RANGE * AI_PRIMARY_CHASE_RANGE)
+                .then_some((distance_squared, player.id))
+        })
+        .min_by(|(distance_a, id_a), (distance_b, id_b)| {
+            distance_a
+                .total_cmp(distance_b)
+                .then_with(|| id_a.cmp(id_b))
+        })
+        .map(|(_, player_id)| player_id)
+}
+
+pub(super) fn ai_target(
+    player: &Player,
+    ball: Vec3,
+    length: f32,
+    attack_sign: f32,
+    pursues_ball: bool,
+) -> Vec3 {
+    if pursues_ball {
         let goal_x = length * 0.5 * attack_sign;
         let goal = Vec3::new(goal_x, 0.0, 0.0);
-        let intercept = ball + (goal - ball).normalize_or_zero() * 1.2;
+        let ball_ground = Vec3::new(ball.x, ball.y, 0.0);
+        let intercept = ball_ground + (goal - ball_ground).normalize_or_zero() * 1.2;
         Vec3::new(intercept.x, intercept.y, 0.0)
     } else {
         let ball_shift = Vec3::new(ball.x * 0.16, ball.y * 0.14, 0.0);

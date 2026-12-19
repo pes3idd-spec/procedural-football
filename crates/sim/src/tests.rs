@@ -224,7 +224,11 @@ fn away_ai_shot_waits_for_ball_contact_and_keeps_its_kick_animation() {
     }
     game.step(Input::default()).expect("AI shot contact event");
     assert_eq!(game.stats.away_shots, 1);
-    assert!(game.ball.velocity.x < -1.0);
+    assert!(
+        game.ball.velocity.x < -1.0,
+        "Away AI shot should travel toward its negative-X goal, got {:?}",
+        game.ball.velocity
+    );
     assert_eq!(game.possession, None);
     assert_eq!(
         game.active_kick_animation()
@@ -1450,6 +1454,76 @@ fn pace_rating_changes_controlled_player_speed() {
     slow.step(input).expect("slow step");
     fast.step(input).expect("fast step");
     assert!(fast.home[controlled].velocity.x > slow.home[controlled].velocity.x);
+}
+
+#[test]
+fn ai_primary_chaser_selects_nearest_active_outfielder_with_stable_tie_break() {
+    let mut game = live_match(137, quick()).expect("valid settings");
+    let ball = Vec3::new(4.0, -2.0, game.ball.radius);
+    for player in &mut game.away {
+        player.position = Vec3::new(40.0, 25.0, 0.0);
+    }
+    game.away[0].position = ball;
+    game.away[1].position = ball + Vec3::X * 3.0;
+    game.away[2].position = ball - Vec3::X * 3.0;
+
+    let chaser = gameplay::ai_primary_chaser(&game.away, ball, false, None)
+        .expect("nearby active outfielder");
+    assert_eq!(chaser, game.away[1].id);
+    let attack_sign = game.attacking_sign(Side::Away);
+    let intercept = gameplay::ai_target(
+        &game.away[1],
+        ball,
+        game.settings.field_length,
+        attack_sign,
+        true,
+    );
+    let ball_ground = Vec3::new(ball.x, ball.y, 0.0);
+    let expected_intercept = ball_ground
+        + (Vec3::new(game.settings.field_length * 0.5 * attack_sign, 0.0, 0.0) - ball_ground)
+            .normalize_or_zero()
+            * 1.2;
+    assert!((intercept - expected_intercept).length() < 1.0e-5);
+    let support = gameplay::ai_target(
+        &game.away[2],
+        ball,
+        game.settings.field_length,
+        attack_sign,
+        false,
+    );
+    assert_ne!(support, intercept);
+
+    game.away[1].sent_off = true;
+    assert_eq!(
+        gameplay::ai_primary_chaser(&game.away, ball, false, None),
+        Some(game.away[2].id)
+    );
+    game.away[2].position = ball + Vec3::X * 19.0;
+    assert_eq!(
+        gameplay::ai_primary_chaser(&game.away, ball, false, None),
+        None
+    );
+}
+
+#[test]
+fn ai_primary_chaser_respects_team_possession_and_human_control() {
+    let mut game = live_match(138, quick()).expect("valid settings");
+    let ball = Vec3::new(0.0, 0.0, game.ball.radius);
+    for player in &mut game.home {
+        player.position = Vec3::new(-40.0, 30.0, 0.0);
+    }
+    game.home[0].position = ball;
+    game.home[1].position = ball + Vec3::X;
+    game.home[2].position = ball + Vec3::Y * 2.0;
+
+    assert_eq!(
+        gameplay::ai_primary_chaser(&game.home, ball, false, Some(game.home[1].id)),
+        Some(game.home[2].id)
+    );
+    assert_eq!(
+        gameplay::ai_primary_chaser(&game.home, ball, true, Some(game.home[1].id)),
+        None
+    );
 }
 
 #[test]
