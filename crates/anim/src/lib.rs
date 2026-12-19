@@ -205,29 +205,51 @@ impl Clip {
 
     /// Samples a pose at clip-local time using lerp/slerp between keyframes.
     pub fn sample(&self, time: f32) -> Result<Pose, AnimationError> {
-        if !self.duration.is_finite()
-            || self.duration <= 0.0
-            || self.keyframes.is_empty()
-            || !time.is_finite()
-        {
+        let bone_count = self
+            .keyframes
+            .first()
+            .ok_or(AnimationError::InvalidClip)?
+            .pose
+            .bones
+            .len();
+        let mut pose = Pose::identity(bone_count);
+        self.sample_into(time, &mut pose)?;
+        Ok(pose)
+    }
+
+    /// Samples into an existing pose buffer without allocating per sample.
+    pub fn sample_into(&self, time: f32, output: &mut Pose) -> Result<(), AnimationError> {
+        self.validate()?;
+        if !time.is_finite() {
             return Err(AnimationError::InvalidClip);
+        }
+        let bone_count = self.keyframes[0].pose.bones.len();
+        if output.bones.len() != bone_count {
+            return Err(AnimationError::PoseSizeMismatch);
         }
         let t = if self.looping {
             time.rem_euclid(self.duration)
         } else {
             time.clamp(0.0, self.duration)
         };
-        if t <= self.keyframes[0].time {
-            return Ok(self.keyframes[0].pose.clone());
+        let (left, right, weight) = if t <= self.keyframes[0].time {
+            (&self.keyframes[0], &self.keyframes[0], 0.0)
+        } else if let Some(pair) = self.keyframes.windows(2).find(|pair| t <= pair[1].time) {
+            let span = (pair[1].time - pair[0].time).max(f32::EPSILON);
+            (&pair[0], &pair[1], (t - pair[0].time) / span)
+        } else {
+            let last = &self.keyframes[self.keyframes.len() - 1];
+            (last, last, 0.0)
+        };
+        for ((out, left_bone), right_bone) in output
+            .bones
+            .iter_mut()
+            .zip(&left.pose.bones)
+            .zip(&right.pose.bones)
+        {
+            *out = left_bone.interpolate(*right_bone, weight);
         }
-        for pair in self.keyframes.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            if t <= b.time {
-                let span = (b.time - a.time).max(f32::EPSILON);
-                return a.pose.blend(&b.pose, (t - a.time) / span);
-            }
-        }
-        Ok(self.keyframes[self.keyframes.len() - 1].pose.clone())
+        Ok(())
     }
 
     /// Returns event names crossed in `(from, to]`, including loop wraparound.

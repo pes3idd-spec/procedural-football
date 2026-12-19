@@ -112,6 +112,15 @@ pub struct Player {
     pub human_controlled: bool,
 }
 
+/// Active authored kick playback state exposed to the presentation layer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KickAnimationState {
+    /// Stable ID of the player whose kick clip is active.
+    pub player_id: usize,
+    /// Elapsed clip-local time in seconds.
+    pub elapsed_seconds: f32,
+}
+
 /// Ball position, linear and angular velocity, and physical properties.
 #[derive(Clone, Debug)]
 pub struct Ball {
@@ -345,6 +354,16 @@ impl Match {
     /// Returns the home-team player currently controlled by the user.
     pub fn controlled(&self) -> Option<&Player> {
         self.home.get(self.controlled_player)
+    }
+
+    /// Returns the active kick clip player and elapsed time for rendering.
+    pub fn active_kick_animation(&self) -> Option<KickAnimationState> {
+        self.kick_controller
+            .active_animation()
+            .map(|(player_id, elapsed_seconds)| KickAnimationState {
+                player_id,
+                elapsed_seconds,
+            })
     }
 
     /// Advances exactly one fixed timestep using the provided input.

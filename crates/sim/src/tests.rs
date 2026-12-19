@@ -482,6 +482,29 @@ fn controlled_player_switch_cancels_an_in_progress_kick() {
 }
 
 #[test]
+fn active_kick_animation_exposes_player_and_elapsed_time_until_clip_completion() {
+    let mut game = Match::new(113, quick()).expect("valid settings");
+    give_home_control(&mut game);
+    let player_id = game.controlled().expect("controlled player").id;
+    let input = Input {
+        shoot: true,
+        ..Input::default()
+    };
+
+    assert_eq!(game.active_kick_animation(), None);
+    game.step(input).expect("start kick playback");
+    let active = game.active_kick_animation().expect("active kick playback");
+    assert_eq!(active.player_id, player_id);
+    assert!((active.elapsed_seconds - game.settings.fixed_dt).abs() < 1.0e-7);
+
+    for _ in 1..kick_playback_steps(&game) {
+        game.step(input).expect("advance kick playback");
+    }
+    assert_eq!(game.stats.home_shots, 1);
+    assert_eq!(game.active_kick_animation(), None);
+}
+
+#[test]
 fn valid_goal_triggers_a_damped_net_ripple() {
     let mut game = Match::new(107, quick()).expect("valid settings");
     let goal_plane = game.settings.field_length * 0.5 + game.ball.radius;
