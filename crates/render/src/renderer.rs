@@ -22,6 +22,11 @@ use winit::window::Window;
 const SAMPLE_COUNT: u32 = 4;
 const SHADOW_MAP_SIZE: u32 = 2048;
 const KICK_TRANSITION_SECONDS: f32 = 0.12;
+const PLAYER_BONE_COUNT: usize = 22;
+const KICK_LAYER_MASK: [f32; PLAYER_BONE_COUNT] = [
+    1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+    1.0, 1.0, 1.0,
+];
 const WORLD_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
 const UI_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
@@ -282,8 +287,9 @@ impl RiggedPlayer {
     ) -> Result<()> {
         self.sample_locomotion_pose(speed, phase, root_transform, foot_lock)?;
         self.kick_clip.sample_into(time, &mut self.kick_pose)?;
-        self.locomotion_pose.blend_into(
+        self.locomotion_pose.blend_masked_into(
             &self.kick_pose,
+            &KICK_LAYER_MASK,
             kick_blend_weight(time, self.kick_clip.duration),
             &mut self.pose,
         )?;
@@ -1683,6 +1689,27 @@ mod tests {
             .iter()
             .zip(bind_positions)
             .any(|(kicking, bind)| kicking.distance(bind) > 0.01));
+    }
+
+    #[test]
+    fn kick_layer_keeps_the_locomotion_ik_plant_leg_while_animating_the_striking_leg() {
+        let generated = modelgen::generate_player_model(&modelgen::PlayerAppearance::default())
+            .expect("generated player");
+        let mut player = RiggedPlayer::new(generated).expect("valid animation rig");
+        player
+            .update_kick(
+                0.42,
+                6.0,
+                4.0,
+                Mat4::IDENTITY,
+                &mut FootLockState::default(),
+            )
+            .expect("masked short-kick pose");
+
+        for bone in 10..=13 {
+            assert_eq!(player.pose.bones[bone], player.locomotion_pose.bones[bone]);
+        }
+        assert_ne!(player.pose.bones[18], player.locomotion_pose.bones[18]);
     }
 
     #[test]

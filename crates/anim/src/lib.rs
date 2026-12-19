@@ -84,6 +84,44 @@ impl Pose {
         Ok(())
     }
 
+    /// Blends `other` into this pose using a per-bone mask and reusable output storage.
+    ///
+    /// The effective weight is the clamped global weight multiplied by each clamped
+    /// mask entry. This performs no allocation and validates the full mask before writing.
+    pub fn blend_masked_into(
+        &self,
+        other: &Self,
+        mask: &[f32],
+        weight: f32,
+        output: &mut Self,
+    ) -> Result<(), AnimationError> {
+        if self.bones.len() != other.bones.len()
+            || self.bones.len() != output.bones.len()
+            || self.bones.len() != mask.len()
+        {
+            return Err(AnimationError::PoseSizeMismatch);
+        }
+        if !weight.is_finite() || mask.iter().any(|factor| !factor.is_finite()) {
+            return Err(AnimationError::InvalidPose);
+        }
+        let global_weight = weight.clamp(0.0, 1.0);
+        for (((out, a), b), factor) in output
+            .bones
+            .iter_mut()
+            .zip(&self.bones)
+            .zip(&other.bones)
+            .zip(mask)
+        {
+            let bone_weight = global_weight * factor.clamp(0.0, 1.0);
+            *out = if bone_weight == 0.0 {
+                *a
+            } else {
+                a.interpolate(*b, bone_weight)
+            };
+        }
+        Ok(())
+    }
+
     /// Blends another pose into this pose, requiring matching bone counts.
     pub fn blend(&self, other: &Self, weight: f32) -> Result<Self, AnimationError> {
         if self.bones.len() != other.bones.len() {
@@ -475,6 +513,43 @@ mod tests {
             base.blend_into(&Pose::identity(2), 0.5, &mut output),
             Err(AnimationError::PoseSizeMismatch)
         );
+    }
+
+    #[test]
+    fn masked_pose_blend_uses_per_bone_weights_and_clamps_inputs() {
+        let base = Pose::identity(2);
+        let mut overlay = Pose::identity(2);
+        overlay.bones[0].translation = Vec3::X;
+        overlay.bones[1].translation = Vec3::X;
+        let mut output = Pose::identity(2);
+
+        base.blend_masked_into(&overlay, &[0.0, 0.5], 0.5, &mut output)
+            .expect("masked blend");
+        assert_eq!(output.bones[0].translation, Vec3::ZERO);
+        assert_eq!(output.bones[1].translation, Vec3::X * 0.25);
+
+        base.blend_masked_into(&overlay, &[0.0, 2.0], 2.0, &mut output)
+            .expect("clamped masked blend");
+        assert_eq!(output.bones[1].translation, Vec3::X);
+    }
+
+    #[test]
+    fn masked_pose_blend_rejects_bad_masks_before_writing() {
+        let base = Pose::identity(1);
+        let mut overlay = Pose::identity(1);
+        overlay.bones[0].translation = Vec3::X;
+        let mut output = Pose::identity(1);
+        output.bones[0].translation = Vec3::splat(3.0);
+
+        assert_eq!(
+            base.blend_masked_into(&overlay, &[], 0.5, &mut output),
+            Err(AnimationError::PoseSizeMismatch)
+        );
+        assert_eq!(
+            base.blend_masked_into(&overlay, &[f32::NAN], 0.5, &mut output),
+            Err(AnimationError::InvalidPose)
+        );
+        assert_eq!(output.bones[0].translation, Vec3::splat(3.0));
     }
 
     #[test]
