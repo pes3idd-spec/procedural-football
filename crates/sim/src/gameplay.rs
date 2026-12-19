@@ -1,5 +1,6 @@
 //! Player movement, animation-timed kick behavior, formation data, and simple team steering.
 
+use super::referees::{PENALTY_AREA_DEPTH, PENALTY_AREA_HALF_WIDTH};
 use super::{Input, Match, PassOrigin, Player, Side};
 use anim::{
     short_kick_clip, AnimationError, Bone as AnimBone, Clip, EventCursor, Skeleton, Transform,
@@ -9,6 +10,8 @@ use glam::Vec3;
 const GOALKEEPER_LINE_OFFSET: f32 = 1.0;
 const GOALKEEPER_POST_CLEARANCE: f32 = 0.5;
 const GOALKEEPER_PREDICTION_SECONDS: f32 = 2.0;
+const GOALKEEPER_RUSH_MAX_BALL_SPEED: f32 = 8.0;
+const GOALKEEPER_RUSH_MAX_BALL_HEIGHT: f32 = 0.72;
 const AI_CHASE_DISTANCE: f32 = 22.0;
 const AI_SPRINT_DISTANCE: f32 = 2.0;
 const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
@@ -169,6 +172,10 @@ impl Match {
         let goal_width = self.settings.goal_width;
         let ball_pos = self.ball.position;
         let ball_velocity = self.ball.velocity;
+        let goalkeeper_rush_allowed = self.possession.is_none()
+            && self.restart.is_none()
+            && self.pending_restart.is_none()
+            && self.goal_pause == 0;
         let controlled = self.controlled_player;
         let dt = self.settings.fixed_dt;
         let home_attack_sign = self.attacking_sign(Side::Home);
@@ -198,6 +205,7 @@ impl Match {
                             length,
                             goal_width,
                             attack_sign,
+                            goalkeeper_rush_allowed,
                         )
                     } else {
                         ai_target(player, ball_pos, length, attack_sign)
@@ -582,6 +590,7 @@ pub(super) fn goalkeeper_target(
     ball_velocity: Vec3,
     field_length: f32,
     goal_width: f32,
+    allow_rush: bool,
 ) -> Vec3 {
     goalkeeper_target_for_direction(
         ball_position,
@@ -589,6 +598,7 @@ pub(super) fn goalkeeper_target(
         field_length,
         goal_width,
         player.side.sign(),
+        allow_rush,
     )
 }
 
@@ -598,10 +608,21 @@ fn goalkeeper_target_for_direction(
     field_length: f32,
     goal_width: f32,
     attack_sign: f32,
+    allow_rush: bool,
 ) -> Vec3 {
     let goal_direction = -attack_sign;
     let goal_line_x = goal_direction * field_length * 0.5;
     let target_x = goal_line_x - goal_direction * GOALKEEPER_LINE_OFFSET;
+    let rush_depth = (goal_line_x - ball_position.x) * goal_direction;
+    let slow_enough = ball_velocity.length_squared()
+        <= GOALKEEPER_RUSH_MAX_BALL_SPEED * GOALKEEPER_RUSH_MAX_BALL_SPEED;
+    let low_enough = (0.0..=GOALKEEPER_RUSH_MAX_BALL_HEIGHT).contains(&ball_position.z);
+    let inside_penalty_area = (0.0..=PENALTY_AREA_DEPTH).contains(&rush_depth)
+        && ball_position.y.abs() <= PENALTY_AREA_HALF_WIDTH;
+    if allow_rush && slow_enough && low_enough && inside_penalty_area {
+        return Vec3::new(ball_position.x, ball_position.y, 0.0);
+    }
+
     let predicted_time = if ball_velocity.x * goal_direction > 0.0 {
         let time = (target_x - ball_position.x) / ball_velocity.x;
         (0.0..=GOALKEEPER_PREDICTION_SECONDS)

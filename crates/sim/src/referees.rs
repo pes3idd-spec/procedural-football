@@ -6,8 +6,8 @@ use glam::Vec3;
 const STANDING_TACKLE_REACH: f32 = 1.2;
 const SLIDE_TACKLE_REACH: f32 = 1.6;
 const SLIDE_BALL_REACH: f32 = 0.9;
-const PENALTY_AREA_DEPTH: f32 = 16.5;
-const PENALTY_AREA_HALF_WIDTH: f32 = 20.15;
+pub(super) const PENALTY_AREA_DEPTH: f32 = 16.5;
+pub(super) const PENALTY_AREA_HALF_WIDTH: f32 = 20.15;
 const ADVANTAGE_DURATION_TICKS: u16 = 120;
 
 impl Match {

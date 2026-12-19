@@ -1461,6 +1461,7 @@ fn goalkeeper_targets_defending_goal_and_predicts_shot_crossing_for_both_sides()
         Vec3::new(-20.0, 6.0, 0.0),
         game.settings.field_length,
         game.settings.goal_width,
+        true,
     );
     let away = gameplay::goalkeeper_target(
         &game.away[0],
@@ -1468,6 +1469,7 @@ fn goalkeeper_targets_defending_goal_and_predicts_shot_crossing_for_both_sides()
         Vec3::new(20.0, -6.0, 0.0),
         game.settings.field_length,
         game.settings.goal_width,
+        true,
     );
 
     assert!((home.x + 51.5).abs() < 1.0e-5);
@@ -1493,6 +1495,7 @@ fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
         game.ball.velocity,
         game.settings.field_length,
         game.settings.goal_width,
+        true,
     );
     let lateral_limit = (game.settings.goal_width * 0.5 - 0.5).max(0.0);
     assert!(target.y.abs() <= lateral_limit);
@@ -1506,6 +1509,154 @@ fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
     assert!(game.home[0].position.x < keeper_start.x);
     assert!(game.home[0].position.x >= -game.settings.field_length * 0.5 + 0.5);
     assert_eq!(game.home[0].id, keeper);
+}
+
+#[test]
+fn goalkeeper_rushes_to_slow_loose_ball_inside_the_penalty_area() {
+    for (seed, side) in [(133, Side::Home), (134, Side::Away)] {
+        let game = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -game.attacking_sign(side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let ball = Vec3::new(goal_line_x - goal_direction * 8.0, 4.0, game.ball.radius);
+        let keeper = if side == Side::Home {
+            &game.home[0]
+        } else {
+            &game.away[0]
+        };
+
+        let target = gameplay::goalkeeper_target(
+            keeper,
+            ball,
+            Vec3::ZERO,
+            game.settings.field_length,
+            game.settings.goal_width,
+            true,
+        );
+        assert_eq!(target, Vec3::new(ball.x, ball.y, 0.0));
+
+        let fast_shot_target = gameplay::goalkeeper_target(
+            keeper,
+            ball,
+            Vec3::X * goal_direction * 12.0,
+            game.settings.field_length,
+            game.settings.goal_width,
+            true,
+        );
+        assert!((fast_shot_target.x - (goal_line_x - goal_direction)).abs() < 1.0e-5);
+
+        let high_ball_target = gameplay::goalkeeper_target(
+            keeper,
+            Vec3::new(ball.x, ball.y, 1.0),
+            Vec3::ZERO,
+            game.settings.field_length,
+            game.settings.goal_width,
+            true,
+        );
+        assert!((high_ball_target.x - (goal_line_x - goal_direction)).abs() < 1.0e-5);
+
+        let outside_box_target = gameplay::goalkeeper_target(
+            keeper,
+            Vec3::new(
+                goal_line_x - goal_direction * 20.0,
+                ball.y,
+                game.ball.radius,
+            ),
+            Vec3::ZERO,
+            game.settings.field_length,
+            game.settings.goal_width,
+            true,
+        );
+        assert!((outside_box_target.x - (goal_line_x - goal_direction)).abs() < 1.0e-5);
+    }
+}
+
+#[test]
+fn goalkeeper_rushes_only_for_free_ball_during_live_play() {
+    for (seed, side) in [(135, Side::Home), (136, Side::Away)] {
+        let mut free_ball = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -free_ball.attacking_sign(side);
+        let goal_line_x = goal_direction * free_ball.settings.field_length * 0.5;
+        let keeper_start = Vec3::new(goal_line_x - goal_direction, 0.0, 0.0);
+        let ball = Vec3::new(
+            goal_line_x - goal_direction * 8.0,
+            0.0,
+            free_ball.ball.radius,
+        );
+        {
+            let team = if side == Side::Home {
+                &mut free_ball.home
+            } else {
+                &mut free_ball.away
+            };
+            team[0].position = keeper_start;
+            team[0].velocity = Vec3::ZERO;
+        }
+        free_ball.controlled_player = 9;
+        free_ball.ball.position = ball;
+        free_ball.ball.velocity = Vec3::ZERO;
+        free_ball.possession = None;
+        free_ball.update_players(Input::default());
+        let free_position = if side == Side::Home {
+            free_ball.home[0].position
+        } else {
+            free_ball.away[0].position
+        };
+        assert!(free_position.distance(ball) < keeper_start.distance(ball));
+
+        let mut opponent_control = live_match(seed + 10, quick()).expect("valid settings");
+        {
+            let team = if side == Side::Home {
+                &mut opponent_control.home
+            } else {
+                &mut opponent_control.away
+            };
+            team[0].position = keeper_start;
+            team[0].velocity = Vec3::ZERO;
+        }
+        opponent_control.controlled_player = 9;
+        opponent_control.ball.position = ball;
+        opponent_control.ball.velocity = Vec3::ZERO;
+        opponent_control.possession = Some(Possession {
+            side: side.opponent(),
+            player_id: 9,
+        });
+        opponent_control.update_players(Input::default());
+        let controlled_keeper_position = if side == Side::Home {
+            opponent_control.home[0].position
+        } else {
+            opponent_control.away[0].position
+        };
+        assert_eq!(controlled_keeper_position, keeper_start);
+
+        let mut dead_ball = live_match(seed + 20, quick()).expect("valid settings");
+        {
+            let team = if side == Side::Home {
+                &mut dead_ball.home
+            } else {
+                &mut dead_ball.away
+            };
+            team[0].position = keeper_start;
+            team[0].velocity = Vec3::ZERO;
+        }
+        dead_ball.controlled_player = 9;
+        dead_ball.start_dead_ball_restart(
+            RestartKind::GoalKick,
+            side,
+            Vec3::new(
+                goal_line_x - goal_direction * 5.5,
+                0.0,
+                dead_ball.ball.radius,
+            ),
+            Input::default(),
+        );
+        dead_ball.update_players(Input::default());
+        let dead_keeper_position = if side == Side::Home {
+            dead_ball.home[0].position
+        } else {
+            dead_ball.away[0].position
+        };
+        assert_eq!(dead_keeper_position, keeper_start);
+    }
 }
 
 #[test]
