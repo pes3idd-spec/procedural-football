@@ -17,12 +17,16 @@ const AI_SPRINT_DISTANCE: f32 = 2.0;
 const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
 const AI_PRIMARY_CHASE_RANGE: f32 = 19.0;
 const AI_PASS_PRESSURE_DISTANCE: f32 = 5.5;
+const AI_CLEAR_PRESSURE_DISTANCE: f32 = 3.0;
+const AI_CLEAR_SPEED: f32 = 22.0;
+const AI_CLEAR_LIFT: f32 = 4.0;
 
-/// Pass or shot action stored for one short-kick playback.
+/// Event-timed pass, shot, or emergency clearance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum KickAction {
     Pass,
     Shot,
+    Clear,
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +46,7 @@ pub(super) struct KickController {
     playback: Option<KickPlayback>,
     pass_latched: bool,
     shoot_latched: bool,
+    clear_latched: bool,
 }
 
 impl KickController {
@@ -71,6 +76,7 @@ impl KickController {
             playback: None,
             pass_latched: false,
             shoot_latched: false,
+            clear_latched: false,
         })
     }
 
@@ -84,10 +90,14 @@ impl KickController {
     ) -> Result<Option<KickAction>, AnimationError> {
         let shot_edge = input.shoot && !self.shoot_latched;
         let pass_edge = input.pass && !self.pass_latched;
+        let clear_edge = input.clear && !self.clear_latched;
         self.shoot_latched = input.shoot;
         self.pass_latched = input.pass;
+        self.clear_latched = input.clear;
         let rising_edge = if shot_edge {
             Some(KickAction::Shot)
+        } else if clear_edge {
+            Some(KickAction::Clear)
         } else if pass_edge {
             Some(KickAction::Pass)
         } else {
@@ -129,6 +139,7 @@ impl KickController {
         self.playback = None;
         self.pass_latched = input.pass;
         self.shoot_latched = input.shoot;
+        self.clear_latched = input.clear;
     }
 
     pub(super) fn contacted_owner(&self) -> Option<(Side, usize)> {
@@ -148,20 +159,22 @@ impl KickController {
         })
     }
 
-    pub(super) fn hash_values(&self) -> [u64; 8] {
-        let mut values = [0; 8];
+    pub(super) fn hash_values(&self) -> [u64; 9] {
+        let mut values = [0; 9];
         values[0] = u64::from(self.pass_latched);
         values[1] = u64::from(self.shoot_latched);
+        values[2] = u64::from(self.clear_latched);
         if let Some(playback) = &self.playback {
-            values[2] = 1;
-            values[3] = match playback.action {
+            values[3] = 1;
+            values[4] = match playback.action {
                 KickAction::Pass => 1,
                 KickAction::Shot => 2,
+                KickAction::Clear => 3,
             };
-            values[4] = playback.player_id as u64;
-            values[5] = playback.side.index() as u64;
-            values[6] = playback.cursor.elapsed().to_bits();
-            values[7] = u64::from(playback.contacted);
+            values[5] = playback.player_id as u64;
+            values[6] = playback.side.index() as u64;
+            values[7] = playback.cursor.elapsed().to_bits();
+            values[8] = u64::from(playback.contacted);
         }
         values
     }
@@ -293,12 +306,23 @@ impl Match {
             !opponent.sent_off
                 && opponent.position.distance_squared(carrier.position) <= pressure_squared
         });
+        let clear_pressure_squared = AI_CLEAR_PRESSURE_DISTANCE * AI_CLEAR_PRESSURE_DISTANCE;
+        let immediate_pressure = opponents.iter().any(|opponent| {
+            !opponent.sent_off
+                && opponent.position.distance_squared(carrier.position) <= clear_pressure_squared
+        });
+        let own_goal_distance =
+            self.settings.field_length * 0.5 + self.attacking_sign(side) * carrier.position.x;
+        let inside_own_penalty_area = (0.0..=PENALTY_AREA_DEPTH).contains(&own_goal_distance)
+            && carrier.position.y.abs() <= PENALTY_AREA_HALF_WIDTH;
 
         if player_id != 0
             && (0.0..=22.0).contains(&goal_distance)
             && self.ball.position.y.abs() <= 16.0
         {
             Some(KickAction::Shot)
+        } else if player_id != 0 && inside_own_penalty_area && immediate_pressure {
+            Some(KickAction::Clear)
         } else if player_id == 0 || under_pressure {
             Some(KickAction::Pass)
         } else {
@@ -547,6 +571,13 @@ impl Match {
                     self.stats.away_shots = self.stats.away_shots.saturating_add(1);
                 }
             }
+        } else if action == KickAction::Clear {
+            self.offside_candidates = [0; 2];
+            self.ball.velocity =
+                Vec3::X * (self.attacking_sign(side) * AI_CLEAR_SPEED) + Vec3::Z * AI_CLEAR_LIFT;
+            self.ball.spin = Vec3::ZERO;
+            self.possession = None;
+            self.pending_pass = None;
         } else {
             let direction = if side == Side::Home
                 && self

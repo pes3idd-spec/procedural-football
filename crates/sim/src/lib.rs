@@ -213,6 +213,8 @@ pub struct Input {
     pub pass: bool,
     /// Rising edge requests a shot; the authored `ball_contact` event applies it.
     pub shoot: bool,
+    /// Rising edge requests an emergency clearance; AI uses it at `ball_contact`.
+    pub clear: bool,
     /// Rising edge releases a pending set piece, indirect free kick, or direct free kick.
     pub restart_release: bool,
     /// Rising edge attempts a standing tackle against the current ball carrier.
@@ -946,6 +948,10 @@ impl Match {
                     },
                     Some(gameplay::KickAction::Shot) => Input {
                         shoot: true,
+                        ..Input::default()
+                    },
+                    Some(gameplay::KickAction::Clear) => Input {
+                        clear: true,
                         ..Input::default()
                     },
                     None => Input::default(),

@@ -612,6 +612,7 @@ impl GameApp {
             movement,
             pass: self.pressed.contains(&KeyCode::Space),
             shoot: self.pressed.contains(&KeyCode::KeyJ),
+            clear: false,
             restart_release: self.pressed.contains(&KeyCode::KeyR),
             tackle: self.pressed.contains(&KeyCode::KeyK),
             slide_tackle: self.pressed.contains(&KeyCode::KeyL),

@@ -475,6 +475,112 @@ fn away_ai_dribbles_without_pressure_and_passes_when_closed_down() {
 }
 
 #[test]
+fn away_ai_clears_only_inside_own_penalty_area_under_immediate_pressure() {
+    let mut game = live_match(1252, quick()).expect("valid settings");
+    for player in &mut game.home {
+        player.position = Vec3::new(20.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[9].position = Vec3::new(44.0, 0.0, 0.0);
+    game.home[1].position = Vec3::new(47.0, 0.0, 0.0);
+    assert_eq!(
+        game.ai_kick_action(Side::Away, 9),
+        Some(gameplay::KickAction::Clear),
+        "pressure exactly at 3 m triggers an emergency clearance"
+    );
+
+    game.home[1].position.x = 47.001;
+    assert_eq!(
+        game.ai_kick_action(Side::Away, 9),
+        Some(gameplay::KickAction::Pass),
+        "pressure just beyond 3 m uses the ordinary pressured pass"
+    );
+
+    game.away[9].position.x = 36.0;
+    game.home[1].position.x = 39.0;
+    assert_eq!(
+        game.ai_kick_action(Side::Away, 9),
+        Some(gameplay::KickAction::Clear),
+        "the own penalty-area depth boundary is included"
+    );
+
+    game.away[9].position.x = 35.999;
+    game.home[1].position.x = 38.999;
+    assert_eq!(
+        game.ai_kick_action(Side::Away, 9),
+        Some(gameplay::KickAction::Pass),
+        "outside the own penalty-area depth the player passes"
+    );
+
+    game.away[9].position = Vec3::new(44.0, 20.151, 0.0);
+    game.home[1].position = Vec3::new(46.0, 20.151, 0.0);
+    assert_eq!(
+        game.ai_kick_action(Side::Away, 9),
+        Some(gameplay::KickAction::Pass),
+        "outside the penalty-area width the player passes"
+    );
+
+    game.away[0].position = Vec3::new(44.0, 0.0, 0.0);
+    game.home[1].position = Vec3::new(46.0, 0.0, 0.0);
+    assert_eq!(
+        game.ai_kick_action(Side::Away, 0),
+        Some(gameplay::KickAction::Pass),
+        "the goalkeeper continues to distribute instead of clearing"
+    );
+}
+
+#[test]
+fn away_ai_clear_plays_at_ball_contact_and_sends_ball_upfield() {
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    let mut game = live_match(1253, quick()).expect("valid settings");
+    for player in &mut game.home {
+        player.position = Vec3::new(20.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.home[1].position = Vec3::new(46.5, 0.0, 0.0);
+    game.away[9].position = Vec3::new(44.0, 0.0, 0.0);
+    game.possession = Some(owner);
+    game.last_touch = Some(owner);
+    game.pending_pass = None;
+    game.ball.position = Vec3::new(43.42, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+
+    let mut twin = game.clone();
+    let contact_steps = kick_contact_steps(&game);
+    assert!(contact_steps > 0);
+    for _ in 0..contact_steps - 1 {
+        game.step(Input::default())
+            .expect("advance before clear contact");
+        twin.step(Input::default())
+            .expect("advance deterministic clear twin");
+        assert_eq!(game.possession, Some(owner));
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+    game.step(Input::default()).expect("apply clear at contact");
+    twin.step(Input::default())
+        .expect("apply deterministic clear at contact");
+
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert_eq!(game.possession, None);
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.pending_pass.is_none());
+    assert!(
+        game.ball.velocity.x < -20.0,
+        "clear travels toward Away's attack"
+    );
+    assert!(
+        game.ball.velocity.z > 3.0,
+        "clear lifts the ball from the ground"
+    );
+    assert_eq!(game.stats.away_shots, 0);
+    assert_eq!(game.stats.away_passes, 0);
+}
+
+#[test]
 fn human_home_pass_keeps_the_nearest_receiver_target() {
     let mut game = live_match(1246, quick()).expect("valid settings");
     let owner = Possession {
@@ -532,6 +638,7 @@ fn equal_seed_and_inputs_are_bitwise_deterministic() {
             sprint: i % 7 == 0,
             pass: i % 59 == 0,
             shoot: i % 97 == 0,
+            clear: false,
             restart_release: i % 239 == 0,
             switch_player: i % 211 == 0,
             tackle: false,
