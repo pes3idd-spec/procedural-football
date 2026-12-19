@@ -651,3 +651,59 @@ fn fixed_dt_is_enforced_and_rng_is_reproducible() {
         assert_eq!(a.next_u32(), b.next_u32());
     }
 }
+
+#[test]
+fn sprint_drains_stamina_and_standing_recovers_it() {
+    let mut game = Match::new(120, quick()).expect("valid settings");
+    let controlled = game.controlled_player;
+    game.home[controlled].stamina = 0.6;
+    game.step(Input {
+        movement: Vec3::X,
+        sprint: true,
+        ..Input::default()
+    })
+    .expect("sprint step");
+    let after_sprint = game.home[controlled].stamina;
+    assert!(after_sprint < 0.6);
+
+    for _ in 0..120 {
+        game.step(Input::default()).expect("recovery step");
+    }
+    assert!(game.home[controlled].stamina > after_sprint);
+    assert!(game.home[controlled].stamina <= 1.0);
+}
+
+#[test]
+fn pace_rating_changes_controlled_player_speed() {
+    let mut slow = Match::new(121, quick()).expect("valid settings");
+    let mut fast = slow.clone();
+    let controlled = slow.controlled_player;
+    slow.home[controlled].pace = 0;
+    fast.home[controlled].pace = 100;
+    assert!(fast.home[controlled].top_speed() > slow.home[controlled].top_speed());
+
+    let input = Input {
+        movement: Vec3::X,
+        sprint: true,
+        ..Input::default()
+    };
+    slow.step(input).expect("slow step");
+    fast.step(input).expect("fast step");
+    assert!(fast.home[controlled].velocity.x > slow.home[controlled].velocity.x);
+}
+
+#[test]
+fn stamina_is_bounded_finite_and_included_in_state_hash() {
+    let mut game = Match::new(122, quick()).expect("valid settings");
+    let initial_hash = game.state_hash();
+    game.home[0].stamina = 0.5;
+    assert_ne!(game.state_hash(), initial_hash);
+    game.home[0].stamina = -10.0;
+    game.step(Input::default()).expect("bounded recovery");
+    for player in game.home.iter().chain(game.away.iter()) {
+        assert!(player.stamina.is_finite());
+        assert!((0.0..=1.0).contains(&player.stamina));
+        assert!(player.top_speed().is_finite());
+        assert!((6.5..=9.5).contains(&player.top_speed()));
+    }
+}

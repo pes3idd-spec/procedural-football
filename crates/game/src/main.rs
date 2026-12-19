@@ -172,6 +172,9 @@ fn run_headless(seed: u64, minutes: u32) -> Result<()> {
             !player.position.is_finite()
                 || player.position.x.abs() > game.settings.field_length * 0.5 + 1.0
                 || player.position.y.abs() > game.settings.field_width * 0.5 + 1.0
+                || !player.stamina.is_finite()
+                || !(0.0..=1.0).contains(&player.stamina)
+                || !player.top_speed().is_finite()
         }) {
             return Err(anyhow!(
                 "simulation placed a player outside the pitch bounds"

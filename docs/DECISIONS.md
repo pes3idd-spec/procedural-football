@@ -52,6 +52,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Keep stat-based kick power, AI kick decisions, interactive visual validation and the remaining M4 acceptance work open; this follow-up only times keyboard pass/shot effects from the authored contact event and does not complete the milestone.
 - For the first M5 rules slice, keep out-of-play classification deterministic and separate from the eventual full referee flow: track the last team/player touch, classify touchline exits and goal-line exits into restart categories, and include these states in hashing before adding offside, fouls or cards. This is a planned bounded slice; it has not been implemented yet.
 
+### M5 player stamina slice
+
+- Give each generated player a deterministic pace rating in the inclusive 0–100 range and map it linearly to a fresh top speed of 6.5–9.5 m/s. Continue to derive keyboard/AI desired velocity from this shared stat, with keyboard movement direction and sprint input retained.
+- Track stamina as a normalized 0–1 value in match state. Apply per-fixed-step exertion drain while running (more at near-sprint effort), recover only while nearly stationary, and reduce attainable pace smoothly down to 72% of fresh speed at empty stamina. These rates are first-pass playability values, not empirically calibrated football data.
+- Hash pace and stamina so fixed-step seeded runs include fatigue in their deterministic state identity. This slice does not implement tactical substitutions, injury/fatigue UI or stamina-aware AI decision-making; M5 remains incomplete.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

@@ -151,16 +151,19 @@ impl Match {
                     if move_dir.length_squared() > 1.0 {
                         move_dir = move_dir.normalize();
                     }
-                    move_dir * player.speed * if input.sprint { 1.45 } else { 1.0 }
+                    let sprinting = input.sprint && move_dir.length_squared() > 0.0;
+                    let speed = movement_speed(player, sprinting);
+                    move_dir * speed * if sprinting { 1.0 } else { 0.68 }
                 } else {
                     let target = ai_target(player, ball_pos, length);
                     let delta = target - player.position;
                     if delta.length() > 0.15 {
-                        delta.normalize() * player.speed
+                        delta.normalize() * movement_speed(player, false) * 0.68
                     } else {
                         Vec3::ZERO
                     }
                 };
+                update_stamina(player, desired.length(), dt);
                 player.velocity = player.velocity.lerp(desired, (8.0 * dt).clamp(0.0, 1.0));
                 player.position += player.velocity * dt;
                 player.position.x = player
@@ -242,6 +245,24 @@ impl Match {
             });
         }
     }
+}
+
+fn movement_speed(player: &Player, sprinting: bool) -> f32 {
+    let stamina = player.stamina.clamp(0.0, 1.0);
+    let fatigue_factor = 0.72 + 0.28 * stamina;
+    player.top_speed() * fatigue_factor * if sprinting { 1.0 } else { 0.85 }
+}
+
+fn update_stamina(player: &mut Player, desired_speed: f32, dt: f32) {
+    let effort = (desired_speed / player.top_speed()).clamp(0.0, 1.0);
+    let rate = if effort > 0.05 {
+        // Running drains gently; near-max sprinting costs substantially more.
+        0.0025 + 0.010 * (effort * effort)
+    } else {
+        // Recovery is slower than sprint loss and occurs only while nearly still.
+        -0.025
+    };
+    player.stamina = (player.stamina - rate * dt).clamp(0.0, 1.0);
 }
 
 pub(super) fn formation(id: usize) -> (f32, f32) {

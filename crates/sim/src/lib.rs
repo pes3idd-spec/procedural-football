@@ -106,12 +106,13 @@ pub struct Player {
     pub velocity: Vec3,
     /// Tactical formation position.
     pub home_position: Vec3,
-    /// Player movement speed in metres per second.
-    pub speed: f32,
+    /// Pace rating from 0 (slowest) to 100 (fastest).
+    pub pace: u8,
+    /// Remaining stamina, normalized to the inclusive range from 0 to 1.
+    pub stamina: f32,
     /// Whether this player is controlled by the user.
     pub human_controlled: bool,
 }
-
 /// Active authored kick playback state exposed to the presentation layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KickAnimationState {
@@ -119,6 +120,16 @@ pub struct KickAnimationState {
     pub player_id: usize,
     /// Elapsed clip-local time in seconds.
     pub elapsed_seconds: f32,
+}
+
+impl Player {
+    /// Returns the fresh-player maximum running speed in metres per second.
+    ///
+    /// Pace maps linearly to the design range 6.5–9.5 m/s. Values outside
+    /// the documented rating range are safely clamped.
+    pub fn top_speed(&self) -> f32 {
+        6.5 + 3.0 * (self.pace.min(100) as f32 / 100.0)
+    }
 }
 
 /// Ball position, linear and angular velocity, and physical properties.
@@ -319,7 +330,8 @@ impl Match {
                     position: point,
                     velocity: Vec3::ZERO,
                     home_position: point,
-                    speed: if id == 0 { 5.0 } else { 6.2 },
+                    pace: ((id * 13 + side.index() * 7) % 101) as u8,
+                    stamina: 1.0,
                     human_controlled: side == Side::Home && id == 9,
                 });
             }
@@ -465,6 +477,8 @@ impl Match {
             ] {
                 float(&mut h, x);
             }
+            add(&mut h, p.pace as u64);
+            float(&mut h, p.stamina);
         }
         for x in [
             self.ball.position.x,
