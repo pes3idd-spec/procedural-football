@@ -725,3 +725,176 @@ fn stamina_is_bounded_finite_and_included_in_state_hash() {
         assert!((6.5..=9.5).contains(&player.top_speed()));
     }
 }
+
+#[test]
+fn full_ball_must_clear_the_touchline_before_restart() {
+    let mut game = Match::new(130, quick()).expect("valid settings");
+    let field_y = game.settings.field_width * 0.5;
+    game.ball.position = Vec3::new(0.0, field_y - 0.05, game.ball.radius);
+    game.ball.velocity = Vec3::new(0.0, 10.0, 0.0);
+
+    game.step(Input::default())
+        .expect("ball is still partially over the line");
+
+    assert!(game.ball.position.y > field_y);
+    assert!(game.ball.velocity.y > 0.0);
+    assert!(game.restart.is_none());
+
+    game.step(Input::default())
+        .expect("whole ball crosses the touchline");
+    assert_eq!(
+        game.restart.map(|restart| restart.kind),
+        Some(RestartKind::ThrowIn)
+    );
+}
+
+#[test]
+fn high_speed_touchline_exit_awards_one_throw_in_and_pauses_match_clock() {
+    let settings = Settings {
+        half_seconds: 0.05,
+        ..quick()
+    };
+    let mut game = Match::new(131, settings).expect("valid settings");
+    let field_y = game.settings.field_width * 0.5;
+    game.half_time = 0.04;
+    game.ball.position = Vec3::new(0.0, field_y - 0.1, game.ball.radius);
+    game.ball.velocity = Vec3::new(1.0, 35.0, 0.0);
+    game.last_touch = Some(Possession {
+        side: Side::Home,
+        player_id: game.controlled_player,
+    });
+    let mut twin = game.clone();
+
+    game.step(Input::default())
+        .expect("high-speed touchline crossing");
+    twin.step(Input::default())
+        .expect("same deterministic crossing");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    let restart = game.restart.expect("throw-in countdown");
+    assert_eq!(restart.kind, RestartKind::ThrowIn);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(restart.position.y, field_y);
+    assert_eq!(restart.ticks_remaining, RESTART_PAUSE_TICKS);
+    assert_eq!(game.stats.throw_ins, 1);
+    assert_eq!(game.phase, MatchPhase::FirstHalf);
+    let paused_clock = game.half_time;
+
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default()).expect("count down restart");
+        twin.step(Input::default())
+            .expect("count down twin restart");
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert_eq!(game.stats.throw_ins, 1);
+    }
+    assert!(game.restart.is_none());
+    assert_eq!(game.half_time, paused_clock);
+    assert_eq!(game.phase, MatchPhase::FirstHalf);
+    let awarded_player = game.possession.expect("awarded side receives possession");
+    assert_eq!(awarded_player.side, Side::Away);
+    assert_eq!(game.last_touch, Some(awarded_player));
+
+    game.step(Input::default())
+        .expect("resume clock after restart");
+    twin.step(Input::default()).expect("resume twin clock");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert_eq!(game.phase, MatchPhase::HalfTime);
+    assert_eq!(game.stats.throw_ins, 1);
+}
+
+#[test]
+fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
+    let cases = [
+        (true, Side::Home, RestartKind::GoalKick, Side::Away),
+        (true, Side::Away, RestartKind::Corner, Side::Home),
+        (false, Side::Away, RestartKind::GoalKick, Side::Home),
+        (false, Side::Home, RestartKind::Corner, Side::Away),
+    ];
+    for (positive_x, last_touch_side, expected_kind, expected_team) in cases {
+        let mut game = Match::new(132, quick()).expect("valid settings");
+        let field_x = game.settings.field_length * 0.5;
+        let direction = if positive_x { 1.0 } else { -1.0 };
+        let outside_post_y = game.settings.goal_width * 0.5 + 0.5;
+        game.ball.position = Vec3::new(direction * (field_x - 0.1), outside_post_y, 1.0);
+        game.ball.velocity = Vec3::new(direction * 300.0, 0.0, 0.0);
+        game.last_touch = Some(Possession {
+            side: last_touch_side,
+            player_id: 4,
+        });
+
+        game.step(Input::default())
+            .expect("swept no-goal goal-line crossing");
+
+        assert_eq!(game.stats.goals, 0);
+        let restart = game.restart.expect("classified goal-line restart");
+        assert_eq!(restart.kind, expected_kind);
+        assert_eq!(restart.awarded_to, expected_team);
+        assert_eq!(restart.position.z, game.ball.radius);
+        match expected_kind {
+            RestartKind::GoalKick => {
+                assert!((restart.position.x.abs() - (field_x - 5.5)).abs() < 1.0e-5);
+                assert_eq!(restart.position.y, 0.0);
+                assert_eq!(game.stats.goal_kicks, 1);
+                assert_eq!(game.stats.corners, 0);
+            }
+            RestartKind::Corner => {
+                assert!((restart.position.x.abs() - field_x).abs() < 1.0e-5);
+                assert_eq!(restart.position.y, game.settings.field_width * 0.5);
+                assert_eq!(game.stats.corners, 1);
+                assert_eq!(game.stats.goal_kicks, 0);
+            }
+            RestartKind::ThrowIn => panic!("goal-line exit cannot become a throw-in"),
+        }
+    }
+}
+
+#[test]
+fn last_touch_restart_award_and_countdown_are_included_in_state_hash() {
+    let base = Match::new(133, quick()).expect("valid settings");
+    let base_hash = base.state_hash();
+
+    let mut touched = base.clone();
+    touched.last_touch = Some(Possession {
+        side: Side::Home,
+        player_id: 9,
+    });
+    assert_ne!(touched.state_hash(), base_hash);
+
+    let mut restarted = base.clone();
+    restarted.restart = Some(RestartState {
+        kind: RestartKind::Corner,
+        awarded_to: Side::Away,
+        position: Vec3::new(52.5, 34.0, restarted.ball.radius),
+        ticks_remaining: 30,
+    });
+    let countdown_hash = restarted.state_hash();
+    restarted
+        .restart
+        .as_mut()
+        .expect("restart state")
+        .ticks_remaining -= 1;
+    assert_ne!(restarted.state_hash(), countdown_hash);
+}
+
+#[test]
+fn physical_player_deflection_updates_last_touch() {
+    let mut game = Match::new(134, quick()).expect("valid settings");
+    let player_id = game.home[0].id;
+    let player_position = game.home[0].position;
+    game.last_touch = Some(Possession {
+        side: Side::Away,
+        player_id: 4,
+    });
+    game.ball.position = player_position + Vec3::new(0.45, 0.0, 0.1);
+    game.ball.velocity = Vec3::new(-20.0, 0.0, 0.0);
+
+    game.resolve_player_ball_collisions();
+
+    assert_eq!(
+        game.last_touch,
+        Some(Possession {
+            side: Side::Home,
+            player_id,
+        })
+    );
+    assert!(game.ball.velocity.x > 0.0);
+}

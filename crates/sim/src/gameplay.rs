@@ -107,7 +107,7 @@ impl KickController {
         Ok(action)
     }
 
-    pub(super) fn cancel_during_goal_pause(&mut self, input: Input) {
+    pub(super) fn cancel_for_dead_ball(&mut self, input: Input) {
         self.playback = None;
         self.pass_latched = input.pass;
         self.shoot_latched = input.shoot;
@@ -200,6 +200,10 @@ impl Match {
         if !self.can_control_ball_for_kick() {
             return;
         }
+        self.last_touch = Some(super::Possession {
+            side: Side::Home,
+            player_id: self.home[idx].id,
+        });
         if action == KickAction::Shot {
             let goal = Vec3::new(self.settings.field_length * 0.5, 0.0, 0.9);
             let aim = (goal - self.ball.position).normalize();

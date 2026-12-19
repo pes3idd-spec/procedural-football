@@ -18,6 +18,7 @@ pub use net::{GoalNet, GOAL_NET_COLUMNS, GOAL_NET_ROWS};
 pub const PLAYERS_PER_TEAM: usize = 11;
 /// Default number of seconds per regulation half.
 pub const DEFAULT_HALF_SECONDS: f32 = 45.0 * 60.0;
+const RESTART_PAUSE_TICKS: u16 = 60;
 
 /// Side designation for a team or player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +44,13 @@ impl Side {
             1
         }
     }
+
+    fn opponent(self) -> Self {
+        match self {
+            Self::Home => Self::Away,
+            Self::Away => Self::Home,
+        }
+    }
 }
 
 /// Team and player currently controlling the ball.
@@ -52,6 +60,30 @@ pub struct Possession {
     pub side: Side,
     /// Stable player identifier within that side.
     pub player_id: usize,
+}
+
+/// Restart awarded after the ball fully crosses a touchline or goal line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartKind {
+    /// Throw-in awarded to the team that did not touch the ball last.
+    ThrowIn,
+    /// Corner kick awarded after a defender last touched a goal-line exit.
+    Corner,
+    /// Goal kick awarded after an attacker last touched a goal-line exit.
+    GoalKick,
+}
+
+/// Current restart award and the remaining deterministic dead-ball countdown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RestartState {
+    /// Restart type.
+    pub kind: RestartKind,
+    /// Team awarded the restart.
+    pub awarded_to: Side,
+    /// Ball placement for the restart, in simulation coordinates.
+    pub position: Vec3,
+    /// Fixed simulation steps remaining before live play resumes.
+    pub ticks_remaining: u16,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -190,6 +222,12 @@ pub struct Statistics {
     pub away_passes: u32,
     /// Number of goals registered in the match.
     pub goals: u32,
+    /// Throw-ins awarded after touchline exits.
+    pub throw_ins: u32,
+    /// Corners awarded after defender-last-touch goal-line exits.
+    pub corners: u32,
+    /// Goal kicks awarded after attacker-last-touch goal-line exits.
+    pub goal_kicks: u32,
 }
 
 /// Errors returned for invalid match configuration or stepping.
@@ -269,6 +307,10 @@ pub struct Match {
     pub ball: Ball,
     /// Player currently controlling the ball, if any.
     pub possession: Option<Possession>,
+    /// Most recent player recorded as touching or controlling the ball.
+    pub last_touch: Option<Possession>,
+    /// Active out-of-play restart countdown, if any.
+    pub restart: Option<RestartState>,
     /// Damped spring grids for the positive-X and negative-X goal nets.
     pub nets: [GoalNet; 2],
     /// Match statistics.
@@ -349,6 +391,8 @@ impl Match {
                 radius: 0.11,
             },
             possession: None,
+            last_touch: None,
+            restart: None,
             nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
             phase: MatchPhase::FirstHalf,
@@ -378,6 +422,100 @@ impl Match {
             })
     }
 
+    fn start_restart(&mut self, exit: physics::BoundaryExit, input: Input) {
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let ball_radius = self.ball.radius;
+        let (kind, awarded_to, position) = match exit {
+            physics::BoundaryExit::Touchline {
+                positive_y,
+                crossing,
+            } => {
+                let awarded_to = self
+                    .last_touch
+                    .map_or(Side::Away, |touch| touch.side.opponent());
+                let y = if positive_y { field_y } else { -field_y };
+                (
+                    RestartKind::ThrowIn,
+                    awarded_to,
+                    Vec3::new(crossing.x.clamp(-field_x, field_x), y, ball_radius),
+                )
+            }
+            physics::BoundaryExit::GoalLine {
+                positive_x,
+                crossing,
+            } => {
+                let attacking_side = if positive_x { Side::Home } else { Side::Away };
+                let last_touch_side = self.last_touch.map_or(attacking_side, |touch| touch.side);
+                if last_touch_side == attacking_side {
+                    let x = if positive_x {
+                        field_x - 5.5
+                    } else {
+                        -field_x + 5.5
+                    };
+                    (
+                        RestartKind::GoalKick,
+                        attacking_side.opponent(),
+                        Vec3::new(x, 0.0, ball_radius),
+                    )
+                } else {
+                    let x = if positive_x { field_x } else { -field_x };
+                    let y = if crossing.y >= 0.0 { field_y } else { -field_y };
+                    (
+                        RestartKind::Corner,
+                        attacking_side,
+                        Vec3::new(x, y, ball_radius),
+                    )
+                }
+            }
+        };
+
+        match kind {
+            RestartKind::ThrowIn => {
+                self.stats.throw_ins = self.stats.throw_ins.saturating_add(1);
+            }
+            RestartKind::Corner => {
+                self.stats.corners = self.stats.corners.saturating_add(1);
+            }
+            RestartKind::GoalKick => {
+                self.stats.goal_kicks = self.stats.goal_kicks.saturating_add(1);
+            }
+        }
+        self.possession = None;
+        self.pending_pass = None;
+        self.ball.position = position;
+        self.ball.velocity = Vec3::ZERO;
+        self.ball.spin = Vec3::ZERO;
+        self.restart = Some(RestartState {
+            kind,
+            awarded_to,
+            position,
+            ticks_remaining: RESTART_PAUSE_TICKS,
+        });
+        self.kick_controller.cancel_for_dead_ball(input);
+    }
+
+    fn assign_restart_possession(&mut self, side: Side) {
+        let owner = self
+            .home
+            .iter()
+            .chain(self.away.iter())
+            .filter(|player| player.side == side)
+            .min_by(|first, second| {
+                first
+                    .position
+                    .distance_squared(self.ball.position)
+                    .total_cmp(&second.position.distance_squared(self.ball.position))
+                    .then_with(|| first.id.cmp(&second.id))
+            })
+            .map(|player| Possession {
+                side: player.side,
+                player_id: player.id,
+            });
+        self.possession = owner;
+        self.last_touch = owner;
+    }
+
     /// Advances exactly one fixed timestep using the provided input.
     pub fn step(&mut self, input: Input) -> Result<(), SimError> {
         self.step_dt(input, self.settings.fixed_dt)
@@ -396,11 +534,14 @@ impl Match {
             self.phase = MatchPhase::Finished;
             return Ok(());
         }
-        if self.phase == MatchPhase::HalfTime {
+        let restart_active = self.restart.is_some();
+        if self.phase == MatchPhase::HalfTime && !restart_active {
             self.phase = MatchPhase::SecondHalf;
             self.half_time = 0.0;
         }
-        if self.phase == MatchPhase::FirstHalf || self.phase == MatchPhase::SecondHalf {
+        if !restart_active
+            && (self.phase == MatchPhase::FirstHalf || self.phase == MatchPhase::SecondHalf)
+        {
             self.half_time += dt;
             if self.half_time >= self.settings.half_seconds {
                 self.half_time = 0.0;
@@ -417,15 +558,27 @@ impl Match {
         }
         if self.goal_pause > 0 {
             self.goal_pause -= 1;
-            self.kick_controller.cancel_during_goal_pause(input);
+            self.kick_controller.cancel_for_dead_ball(input);
             let previous_ball_position = self.ball.position;
-            self.update_ball(dt, previous_ball_position);
+            let _ = self.update_ball(dt, previous_ball_position);
             if self.goal_pause == 0 {
                 self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
                 self.ball.velocity = Vec3::ZERO;
                 self.ball.spin = Vec3::ZERO;
             }
             self.update_players(input);
+            return Ok(());
+        }
+        if let Some(mut restart) = self.restart {
+            restart.ticks_remaining = restart.ticks_remaining.saturating_sub(1);
+            let restart_finished = restart.ticks_remaining == 0;
+            self.restart = (!restart_finished).then_some(restart);
+            self.kick_controller.cancel_for_dead_ball(input);
+            self.switch_latched = input.switch_player;
+            self.update_players(input);
+            if restart_finished {
+                self.assign_restart_possession(restart.awarded_to);
+            }
             return Ok(());
         }
         if input.switch_player && !self.switch_latched {
@@ -444,7 +597,14 @@ impl Match {
             self.apply_kick(action, input);
         }
         let previous_ball_position = self.ball.position;
-        self.update_ball(dt, previous_ball_position);
+        let boundary_exit = self.update_ball(dt, previous_ball_position);
+        if let Some(exit) = boundary_exit {
+            self.detect_goal(previous_ball_position);
+            if self.goal_pause == 0 {
+                self.start_restart(exit, input);
+            }
+            return Ok(());
+        }
         self.resolve_player_ball_collisions();
         self.detect_goal(previous_ball_position);
         Ok(())
@@ -464,6 +624,31 @@ impl Match {
         add(&mut h, self.phase as u64);
         add(&mut h, u64::from(self.goal_pause));
         float(&mut h, self.half_time);
+        if let Some(restart) = self.restart {
+            add(&mut h, 1);
+            add(
+                &mut h,
+                match restart.kind {
+                    RestartKind::ThrowIn => 1,
+                    RestartKind::Corner => 2,
+                    RestartKind::GoalKick => 3,
+                },
+            );
+            add(&mut h, restart.awarded_to.index() as u64);
+            for value in [restart.position.x, restart.position.y, restart.position.z] {
+                float(&mut h, value);
+            }
+            add(&mut h, u64::from(restart.ticks_remaining));
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(touch) = self.last_touch {
+            add(&mut h, 1);
+            add(&mut h, touch.side.index() as u64);
+            add(&mut h, touch.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
         for p in self.home.iter().chain(self.away.iter()) {
             add(&mut h, p.id as u64);
             add(&mut h, p.side.index() as u64);
@@ -518,6 +703,9 @@ impl Match {
         add(&mut h, self.stats.away_shots as u64);
         add(&mut h, self.stats.home_passes as u64);
         add(&mut h, self.stats.away_passes as u64);
+        add(&mut h, self.stats.throw_ins as u64);
+        add(&mut h, self.stats.corners as u64);
+        add(&mut h, self.stats.goal_kicks as u64);
         add(&mut h, self.controlled_player as u64);
         for value in self.kick_controller.hash_values() {
             add(&mut h, value);

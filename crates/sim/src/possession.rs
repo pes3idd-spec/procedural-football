@@ -92,6 +92,10 @@ impl Match {
             let minimum = self.ball.radius + 0.42;
             if distance < minimum && distance > 1.0e-5 && self.ball.position.z < 1.6 {
                 let normal = offset / distance;
+                self.last_touch = Some(Possession {
+                    side: player.side,
+                    player_id: player.id,
+                });
                 self.ball.position = player.position + normal * minimum;
                 let inward = self.ball.velocity.dot(normal);
                 if inward < 0.0 {
@@ -115,6 +119,7 @@ impl Match {
                 }
             }
         }
+        self.last_touch = Some(owner);
         self.possession = Some(owner);
         self.ball.velocity *= 0.18;
         self.ball.spin *= 0.35;

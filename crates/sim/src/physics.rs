@@ -11,8 +11,14 @@ const AIR_SPIN_DECAY: f32 = 0.08;
 const GOAL_NET_DEPTH: f32 = 2.2;
 const NET_RESTITUTION: f32 = 0.10;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BoundaryExit {
+    Touchline { positive_y: bool, crossing: Vec3 },
+    GoalLine { positive_x: bool, crossing: Vec3 },
+}
+
 impl Match {
-    pub(super) fn update_ball(&mut self, dt: f32, previous_position: Vec3) {
+    pub(super) fn update_ball(&mut self, dt: f32, previous_position: Vec3) -> Option<BoundaryExit> {
         let field_x = self.settings.field_length * 0.5;
         let field_y = self.settings.field_width * 0.5;
         let goal_half_width = self.settings.goal_width * 0.5;
@@ -74,38 +80,6 @@ impl Match {
                 self.ball.velocity.z = 0.0;
             }
         }
-        if self.ball.position.y.abs() > field_y - ball_radius {
-            let normal = Vec3::new(0.0, -self.ball.position.y.signum(), 0.0);
-            self.ball.position.y = self
-                .ball
-                .position
-                .y
-                .clamp(-field_y + ball_radius, field_y - ball_radius);
-            apply_contact_impulse(
-                &mut self.ball.velocity,
-                &mut self.ball.spin,
-                normal,
-                ball_radius,
-                0.72,
-            );
-        }
-        if self.ball.position.x.abs() > field_x - ball_radius
-            && (self.ball.position.y.abs() > goal_half_width || self.ball.position.z > goal_height)
-        {
-            let normal = Vec3::new(-self.ball.position.x.signum(), 0.0, 0.0);
-            self.ball.position.x = self
-                .ball
-                .position
-                .x
-                .clamp(-field_x + ball_radius, field_x - ball_radius);
-            apply_contact_impulse(
-                &mut self.ball.velocity,
-                &mut self.ball.spin,
-                normal,
-                ball_radius,
-                0.68,
-            );
-        }
         let max_speed = 35.0;
         if self.ball.velocity.length() > max_speed {
             self.ball.velocity = self.ball.velocity.normalize() * max_speed;
@@ -116,6 +90,13 @@ impl Match {
         }
         self.ball.position.z = self.ball.position.z.clamp(ball_radius, goal_height + 15.0);
         self.resolve_goal_net_contact(previous_position);
+        find_out_of_play_crossing(
+            previous_position,
+            self.ball.position,
+            field_x,
+            field_y,
+            ball_radius,
+        )
     }
 
     fn resolve_goal_net_contact(&mut self, previous_position: Vec3) {
@@ -205,6 +186,79 @@ impl Match {
         self.possession = None;
         self.pending_pass = None;
         self.goal_pause = 60;
+    }
+}
+
+fn find_out_of_play_crossing(
+    start: Vec3,
+    end: Vec3,
+    field_half_length: f32,
+    field_half_width: f32,
+    ball_radius: f32,
+) -> Option<BoundaryExit> {
+    let goal_line_limit = field_half_length + ball_radius;
+    let touchline_limit = field_half_width + ball_radius;
+    let mut earliest: Option<(f32, u8, BoundaryExit)> = None;
+
+    if let Some((time, positive_x)) = axis_exit_time(start.x, end.x, goal_line_limit) {
+        let mut crossing = start.lerp(end, time);
+        crossing.x = if positive_x {
+            goal_line_limit
+        } else {
+            -goal_line_limit
+        };
+        consider_exit(
+            &mut earliest,
+            time,
+            0,
+            BoundaryExit::GoalLine {
+                positive_x,
+                crossing,
+            },
+        );
+    }
+    if let Some((time, positive_y)) = axis_exit_time(start.y, end.y, touchline_limit) {
+        let mut crossing = start.lerp(end, time);
+        crossing.y = if positive_y {
+            touchline_limit
+        } else {
+            -touchline_limit
+        };
+        consider_exit(
+            &mut earliest,
+            time,
+            1,
+            BoundaryExit::Touchline {
+                positive_y,
+                crossing,
+            },
+        );
+    }
+
+    earliest.map(|(_, _, exit)| exit)
+}
+
+fn axis_exit_time(start: f32, end: f32, limit: f32) -> Option<(f32, bool)> {
+    if start <= limit && end > limit {
+        Some(((limit - start) / (end - start), true))
+    } else if start >= -limit && end < -limit {
+        Some(((-limit - start) / (end - start), false))
+    } else {
+        None
+    }
+}
+
+fn consider_exit(
+    earliest: &mut Option<(f32, u8, BoundaryExit)>,
+    time: f32,
+    priority: u8,
+    exit: BoundaryExit,
+) {
+    let replaces_current = earliest.is_none_or(|(best_time, best_priority, _)| {
+        time < best_time || (time == best_time && priority < best_priority)
+    });
+    if replaces_current {
+        *earliest = Some((time, priority, exit));
     }
 }
 
