@@ -22,6 +22,9 @@ use winit::window::Window;
 const SAMPLE_COUNT: u32 = 4;
 const SHADOW_MAP_SIZE: u32 = 2048;
 const KICK_TRANSITION_SECONDS: f32 = 0.12;
+const KICK_CONTACT_IK_HALF_WINDOW_SECONDS: f32 = 0.08;
+const KICK_CONTACT_ANKLE_BACK_OFFSET: f32 = 0.30;
+const KICK_CONTACT_ANKLE_HEIGHT_ABOVE_BALL: f32 = 0.11;
 const PLAYER_BONE_COUNT: usize = 22;
 const KICK_LAYER_MASK: [f32; PLAYER_BONE_COUNT] = [
     1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0,
@@ -39,6 +42,15 @@ fn kick_blend_weight(time: f32, duration: f32) -> f32 {
     let fade = (time / KICK_TRANSITION_SECONDS)
         .clamp(0.0, 1.0)
         .min(((duration - time) / KICK_TRANSITION_SECONDS).clamp(0.0, 1.0));
+    fade * fade * (3.0 - 2.0 * fade)
+}
+
+fn kick_contact_ik_weight(time: f32, contact_time: f32) -> f32 {
+    if !time.is_finite() || !contact_time.is_finite() {
+        return 0.0;
+    }
+    let fade =
+        (1.0 - (time - contact_time).abs() / KICK_CONTACT_IK_HALF_WINDOW_SECONDS).clamp(0.0, 1.0);
     fade * fade * (3.0 - 2.0 * fade)
 }
 
@@ -117,10 +129,12 @@ struct RiggedPlayer {
     generated: GeneratedPlayer,
     skeleton: Skeleton,
     kick_clip: Clip,
+    kick_contact_time: f32,
     palette: SkinningPalette,
     pose: Pose,
     kick_pose: Pose,
     locomotion_pose: Pose,
+    ik_pose: Pose,
     global_scratch: Vec<Mat4>,
     bind_positions: Vec<Vec3>,
     bind_normals: Vec<Vec3>,
@@ -153,10 +167,17 @@ impl RiggedPlayer {
             .collect();
         let skeleton = Skeleton::new(bones)?;
         let kick_clip = short_kick_clip(&skeleton)?;
+        let kick_contact_time = kick_clip
+            .events
+            .iter()
+            .find(|event| event.name == "ball_contact")
+            .map(|event| event.time)
+            .ok_or_else(|| anyhow!("authored short kick is missing its ball_contact event"))?;
         let palette = SkinningPalette::new(&skeleton)?;
         let pose = skeleton.bind_pose();
         let kick_pose = pose.clone();
         let locomotion_pose = pose.clone();
+        let ik_pose = pose.clone();
         let mut global_scratch = Vec::with_capacity(skeleton.bones.len());
         evaluate_global_transforms(&skeleton, &pose, &mut global_scratch)?;
         for (index, bone) in generated.skeleton.iter().enumerate() {
@@ -195,10 +216,12 @@ impl RiggedPlayer {
             generated,
             skeleton,
             kick_clip,
+            kick_contact_time,
             palette,
             pose,
             kick_pose,
             locomotion_pose,
+            ik_pose,
             global_scratch,
             bind_positions,
             bind_normals,
@@ -283,6 +306,7 @@ impl RiggedPlayer {
         speed: f32,
         phase: f32,
         root_transform: Mat4,
+        ball_world_position: Vec3,
         foot_lock: &mut FootLockState,
     ) -> Result<()> {
         self.sample_locomotion_pose(speed, phase, root_transform, foot_lock)?;
@@ -293,6 +317,37 @@ impl RiggedPlayer {
             kick_blend_weight(time, self.kick_clip.duration),
             &mut self.pose,
         )?;
+        let contact_weight = kick_contact_ik_weight(time, self.kick_contact_time);
+        if contact_weight > 0.0 {
+            let inverse_root = root_transform.inverse();
+            if !inverse_root.is_finite() || !ball_world_position.is_finite() {
+                return Err(anyhow!(
+                    "invalid transform or ball position during kick contact IK"
+                ));
+            }
+            let ball_local = inverse_root.transform_point3(ball_world_position);
+            let ankle_target = ball_local - Vec3::Z * KICK_CONTACT_ANKLE_BACK_OFFSET
+                + Vec3::Y * KICK_CONTACT_ANKLE_HEIGHT_ABOVE_BALL;
+            self.ik_pose.bones.copy_from_slice(&self.pose.bones);
+            evaluate_global_transforms(&self.skeleton, &self.ik_pose, &mut self.global_scratch)?;
+            let right_leg = TwoBoneChain {
+                upper: 18,
+                lower: 19,
+                end: 20,
+            };
+            let pole = self.global_scratch[right_leg.lower].transform_point3(Vec3::ZERO) + Vec3::Z;
+            apply_two_bone_ik_pose(
+                &self.skeleton,
+                &mut self.ik_pose,
+                right_leg,
+                ankle_target,
+                pole,
+                &mut self.global_scratch,
+            )?;
+            self.pose
+                .blend_into(&self.ik_pose, contact_weight, &mut self.kick_pose)?;
+            self.pose.bones.copy_from_slice(&self.kick_pose.bones);
+        }
         self.skin_current_pose()
     }
 
@@ -1226,6 +1281,11 @@ impl Renderer {
     fn update_dynamic_geometry(&mut self, scene: &FrameScene<'_>) -> Result<()> {
         self.dynamic_vertices.clear();
         self.dynamic_indices.clear();
+        let ball_world_position = Vec3::new(
+            scene.ball_position.x,
+            scene.ball_position.z,
+            scene.ball_position.y,
+        );
         let mut controlled_seen = false;
         for player in scene.players {
             let model_index = match (player.team.min(1), player.goalkeeper) {
@@ -1269,7 +1329,14 @@ impl Renderer {
                 let phase = scene.time * (1.6 + speed * 0.38) * std::f32::consts::TAU;
                 let model = &mut self.player_models[model_index];
                 if let Some(kick_time) = player.kick_time {
-                    model.update_kick(kick_time, speed, phase, transform, &mut self.foot_lock)?;
+                    model.update_kick(
+                        kick_time,
+                        speed,
+                        phase,
+                        transform,
+                        ball_world_position,
+                        &mut self.foot_lock,
+                    )?;
                 } else {
                     model.update_locomotion(speed, phase, transform, &mut self.foot_lock)?;
                 }
@@ -1677,6 +1744,7 @@ mod tests {
                 0.0,
                 0.0,
                 Mat4::IDENTITY,
+                Vec3::new(0.0, 0.11, 0.58),
                 &mut FootLockState::default(),
             )
             .expect("authored mid-kick pose skinning");
@@ -1702,6 +1770,7 @@ mod tests {
                 6.0,
                 4.0,
                 Mat4::IDENTITY,
+                Vec3::new(0.0, 0.11, 0.58),
                 &mut FootLockState::default(),
             )
             .expect("masked short-kick pose");
@@ -1710,6 +1779,79 @@ mod tests {
             assert_eq!(player.pose.bones[bone], player.locomotion_pose.bones[bone]);
         }
         assert_ne!(player.pose.bones[18], player.locomotion_pose.bones[18]);
+    }
+
+    #[test]
+    fn kick_contact_ik_reaches_the_ball_with_a_smooth_weighted_right_foot_solve() {
+        let generated = modelgen::generate_player_model(&modelgen::PlayerAppearance::default())
+            .expect("generated player");
+        let mut player = RiggedPlayer::new(generated).expect("valid animation rig");
+        let root = Mat4::from_translation(Vec3::new(2.0, 0.0, -1.0)) * Mat4::from_rotation_y(0.4);
+        let ball_local = Vec3::new(0.0, 0.11, 0.58);
+        let ball_world = root.transform_point3(ball_local);
+        let ankle_target = ball_local - Vec3::Z * KICK_CONTACT_ANKLE_BACK_OFFSET
+            + Vec3::Y * KICK_CONTACT_ANKLE_HEIGHT_ABOVE_BALL;
+
+        player
+            .update_kick(
+                player.kick_contact_time,
+                0.0,
+                0.0,
+                root,
+                ball_world,
+                &mut FootLockState::default(),
+            )
+            .expect("contact-window striking-foot IK");
+        evaluate_global_transforms(&player.skeleton, &player.pose, &mut player.global_scratch)
+            .expect("final kick transforms");
+
+        let right_ankle = player.global_scratch[20].transform_point3(Vec3::ZERO);
+        assert!(right_ankle.distance(ankle_target) < 0.01);
+        for bone in 10..=13 {
+            assert_eq!(player.pose.bones[bone], player.locomotion_pose.bones[bone]);
+        }
+        assert!(player
+            .skinned_positions
+            .iter()
+            .all(|position| position.is_finite()));
+    }
+
+    #[test]
+    fn kick_contact_ik_uses_only_the_smooth_window_around_the_authored_event() {
+        let contact_time = 0.42;
+        assert_eq!(kick_contact_ik_weight(0.33, contact_time), 0.0);
+        assert!((kick_contact_ik_weight(0.38, contact_time) - 0.5).abs() < 1.0e-5);
+        assert_eq!(kick_contact_ik_weight(contact_time, contact_time), 1.0);
+        assert_eq!(kick_contact_ik_weight(f32::NAN, contact_time), 0.0);
+
+        let make_player = || {
+            let generated = modelgen::generate_player_model(&modelgen::PlayerAppearance::default())
+                .expect("generated player");
+            RiggedPlayer::new(generated).expect("valid animation rig")
+        };
+        let mut near_ball = make_player();
+        let mut different_ball = make_player();
+        near_ball
+            .update_kick(
+                0.33,
+                0.0,
+                0.0,
+                Mat4::IDENTITY,
+                Vec3::new(0.0, 0.11, 0.58),
+                &mut FootLockState::default(),
+            )
+            .expect("kick before IK window");
+        different_ball
+            .update_kick(
+                0.33,
+                0.0,
+                0.0,
+                Mat4::IDENTITY,
+                Vec3::new(12.0, 1.0, -8.0),
+                &mut FootLockState::default(),
+            )
+            .expect("kick before IK window with different ball");
+        assert_eq!(near_ball.pose, different_ball.pose);
     }
 
     #[test]
