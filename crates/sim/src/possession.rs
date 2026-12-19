@@ -1,6 +1,6 @@
 //! Ball control, receiving, dribbling attachment, and player contact resolution.
 
-use super::{Input, Match, Possession, Side};
+use super::{Input, Match, Possession, RestartKind, Side};
 use glam::Vec3;
 
 const CONTROL_RADIUS: f32 = 0.92;
@@ -86,23 +86,30 @@ impl Match {
             }
         }
 
-        for player in self.home.iter().chain(self.away.iter()) {
-            let offset = self.ball.position - player.position;
+        let total_players = self.home.len() + self.away.len();
+        for player_index in 0..total_players {
+            let (side, player_id, player_position) = if player_index < self.home.len() {
+                let player = &self.home[player_index];
+                (player.side, player.id, player.position)
+            } else {
+                let player = &self.away[player_index - self.home.len()];
+                (player.side, player.id, player.position)
+            };
+            let offset = self.ball.position - player_position;
             let distance = offset.length();
             let minimum = self.ball.radius + 0.42;
             if distance < minimum && distance > 1.0e-5 && self.ball.position.z < 1.6 {
                 let normal = offset / distance;
-                let touch = Possession {
-                    side: player.side,
-                    player_id: player.id,
-                };
-                self.last_touch = Some(touch);
+                let touch = Possession { side, player_id };
+                if self.record_live_ball_touch(touch, input) {
+                    return;
+                }
                 if self.is_offside_candidate(touch) {
-                    self.call_offside(touch, player.position, input);
+                    self.call_offside(touch, player_position, input);
                     return;
                 }
                 self.offside_candidates = [0; 2];
-                self.ball.position = player.position + normal * minimum;
+                self.ball.position = player_position + normal * minimum;
                 let inward = self.ball.velocity.dot(normal);
                 if inward < 0.0 {
                     self.ball.velocity -= normal * (1.35 * inward);
@@ -113,6 +120,9 @@ impl Match {
     }
 
     fn set_possession(&mut self, owner: Possession, input: Input) {
+        if self.record_live_ball_touch(owner, input) {
+            return;
+        }
         if self.is_offside_candidate(owner) {
             let position = match owner.side {
                 Side::Home => &self.home,
@@ -138,10 +148,32 @@ impl Match {
                 }
             }
         }
-        self.last_touch = Some(owner);
         self.possession = Some(owner);
         self.ball.velocity *= 0.18;
         self.ball.spin *= 0.35;
+    }
+
+    pub(super) fn record_live_ball_touch(&mut self, touch: Possession, input: Input) -> bool {
+        if self.throw_in_taker == Some(touch) {
+            self.last_touch = Some(touch);
+            let field_x = self.settings.field_length * 0.5;
+            let field_y = self.settings.field_width * 0.5;
+            let restart_position = Vec3::new(
+                self.ball.position.x.clamp(-field_x + 0.5, field_x - 0.5),
+                self.ball.position.y.clamp(-field_y + 0.5, field_y - 0.5),
+                self.ball.radius,
+            );
+            self.start_dead_ball_restart(
+                RestartKind::IndirectFreeKick,
+                touch.side.opponent(),
+                restart_position,
+                input,
+            );
+            return true;
+        }
+        self.throw_in_taker = None;
+        self.last_touch = Some(touch);
+        false
     }
 
     pub(super) fn call_offside_at_boundary(&mut self, crossing: Vec3, input: Input) -> bool {

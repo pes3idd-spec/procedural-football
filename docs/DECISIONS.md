@@ -110,7 +110,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Keep the throw-in restart spot on the touchline after whole-ball exit; retain the existing countdown, nearest-taker selection and staging about 0.5 m inside the touchline. Home uses a fresh `R` edge after the countdown and Away releases automatically.
 - Launch the ball from `restart.position + Vec3::Z * 1.95` with a deterministic 9 m/s horizontal, 5.5 m/s upward profile, directed inward with a small attacking-direction component. The elevated release is an overhead-style playable throw, not an authored two-handed animation.
-- Full foot-fault/lifting calls, double-touch whistles, retake rules and a dedicated throw-in animation remain open M5 work.
+- Full foot-fault/lifting calls, retake rules and a dedicated throw-in animation remain open M5 work; the bounded second-touch whistle is recorded below.
+
+### M5 throw-in second-touch whistle
+
+- On release, record the throw-in taker in deterministic match state. If that same player next regains control, physically deflects the ball, or makes an event-timed close-control kick before any other player touches it, award an indirect free kick to the opponents at the clamped contact position.
+- Clear the restriction after another player's recorded touch or any new dead-ball transition, and include the active taker's side and stable player ID in the match hash. This covers the simulator's current control, deflection and kick-contact routes; it is not a full throw-in procedure, foot-fault/lifting adjudication, retake rule, or dedicated referee/throw animation.
 
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 

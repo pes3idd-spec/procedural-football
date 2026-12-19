@@ -322,7 +322,9 @@ impl Match {
         if self.possession != Some(owner) && !human_close_control {
             return;
         }
-        self.last_touch = Some(owner);
+        if self.record_live_ball_touch(owner, input) {
+            return;
+        }
         if action == KickAction::Shot {
             self.offside_candidates = [0; 2];
             let goal = Vec3::new(

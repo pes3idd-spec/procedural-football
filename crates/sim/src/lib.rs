@@ -346,6 +346,7 @@ pub struct Match {
     pub last_touch: Option<Possession>,
     /// Active out-of-play restart countdown, if any.
     pub restart: Option<RestartState>,
+    throw_in_taker: Option<Possession>,
     pending_restart: Option<RestartState>,
     pending_kickoff: Option<Side>,
     restart_release_latched: bool,
@@ -436,6 +437,7 @@ impl Match {
             possession: None,
             last_touch: None,
             restart: None,
+            throw_in_taker: None,
             pending_restart: None,
             pending_kickoff: None,
             restart_release_latched: false,
@@ -569,6 +571,7 @@ impl Match {
             }
         }
         self.possession = None;
+        self.throw_in_taker = None;
         self.pending_pass = None;
         self.offside_candidates = [0; 2];
         self.pending_restart = None;
@@ -656,6 +659,7 @@ impl Match {
         self.pending_pass = None;
         self.offside_candidates = [0; 2];
         self.pending_restart = None;
+        self.throw_in_taker = None;
         self.pending_kickoff = None;
         self.goal_pause = 0;
         self.restart = Some(RestartState {
@@ -874,6 +878,9 @@ impl Match {
             .map_err(|_| SimError::InvalidAnimation)?;
         if let Some(action) = contact {
             self.apply_kick(kick_side, kick_player_id, action, kick_input);
+            if self.restart.is_some() {
+                return Ok(());
+            }
         }
         let previous_ball_position = self.ball.position;
         let boundary_exit = self.update_ball(dt, previous_ball_position);
@@ -944,6 +951,13 @@ impl Match {
         add(&mut h, u64::from(self.restart_release_latched));
         add(&mut h, u64::from(self.tackle_latched));
         add(&mut h, u64::from(self.slide_tackle_latched));
+        if let Some(taker) = self.throw_in_taker {
+            add(&mut h, 1);
+            add(&mut h, taker.side.index() as u64);
+            add(&mut h, taker.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
         if let Some(touch) = self.last_touch {
             add(&mut h, 1);
             add(&mut h, touch.side.index() as u64);

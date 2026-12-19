@@ -28,7 +28,7 @@ The published `v0.1.0` is a playable prototype and engineering foundation, not t
 ### Current throw-in release refinement
 
 - Throw-ins remain awarded only after the whole ball crosses the touchline; the restart spot is on the line. The selected taker is staged about 0.5 m inside it. On release, the ball starts 1.95 m above the restart spot and follows a deterministic 9 m/s horizontal, 5.5 m/s upward launch directed into the field; regression cases cover both touchline directions and deterministic continuation.
-- This is an overhead-style simulator release, not a two-handed animation or complete legal throw-in procedure. Foot-fault/lifting adjudication, double-touch whistles, retake rules and a dedicated throw-in animation remain open. The throw-in refinement passes Linux workspace gates; exact-head Windows CI run [50528589509](https://github.com/pes3idd-spec/procedural-football/actions/runs/50528589509) passed for commit `cc26c47` in 2m 43s.
+- This is an overhead-style simulator release, not a two-handed animation or complete legal throw-in procedure. A narrow second-touch whistle now tracks the taker until another player touches the ball; a same-taker controlled reception, physical deflection, or event-timed close-control kick awards an indirect free kick to the opponents at the clamped contact position. The restriction is cleared on another player's touch or a dead-ball transition and participates in deterministic hashing. Full foot-fault/lifting adjudication, retakes, referee presentation and a dedicated throw-in animation remain open. Linux verification for this slice is recorded in `PROGRESS.md`; exact-head Windows CI is pending.
 
 ### Current tackle and direct-free-kick slice
 
