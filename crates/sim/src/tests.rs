@@ -8,6 +8,37 @@ fn quick() -> Settings {
     }
 }
 
+fn give_home_control(game: &mut Match) {
+    let index = game
+        .controlled_player
+        .min(game.home.len().saturating_sub(1));
+    let player_id = game.home[index].id;
+    let position = game.home[index].position;
+    game.possession = Some(Possession {
+        side: Side::Home,
+        player_id,
+    });
+    game.ball.position = position + Vec3::X * 0.58 + Vec3::Z * game.ball.radius;
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+}
+
+fn kick_contact_steps(game: &Match) -> usize {
+    let marker = game
+        .kick_controller
+        .clip
+        .events
+        .iter()
+        .find(|event| event.name == "ball_contact")
+        .expect("authored ball-contact event");
+    (f64::from(marker.time) / f64::from(game.settings.fixed_dt)).ceil() as usize
+}
+
+fn kick_playback_steps(game: &Match) -> usize {
+    (f64::from(game.kick_controller.clip.duration) / f64::from(game.settings.fixed_dt)).ceil()
+        as usize
+}
+
 #[test]
 fn equal_seed_and_inputs_are_bitwise_deterministic() {
     let mut a = Match::new(1234, quick()).expect("valid settings");
@@ -133,22 +164,57 @@ fn airborne_drag_and_spin_curve_the_ball() {
 }
 
 #[test]
-fn kick_uses_lateral_input_to_set_spin() {
+fn shot_waits_for_the_authored_contact_event_and_leaves_ball_and_stats_unchanged_before_it() {
     let mut game = Match::new(104, quick()).expect("valid settings");
-    let player_position = game.home[game.controlled_player].position;
-    game.ball.position = player_position + Vec3::new(0.5, 0.0, 0.11);
-    game.possession = Some(Possession {
-        side: Side::Home,
-        player_id: game.home[game.controlled_player].id,
-    });
+    give_home_control(&mut game);
+    let contact_steps = kick_contact_steps(&game);
+    let input = Input {
+        shoot: true,
+        ..Input::default()
+    };
+    let mut attached_position = None;
 
-    game.apply_kick(Input {
+    for _ in 0..contact_steps - 1 {
+        game.step(input).expect("advance before shot contact");
+        let current = game.ball.position;
+        if let Some(expected) = attached_position {
+            assert_eq!(
+                current, expected,
+                "ball must remain attached before contact"
+            );
+        } else {
+            attached_position = Some(current);
+        }
+        assert_eq!(game.stats.home_shots, 0);
+        assert_eq!(game.stats.home_passes, 0);
+        assert!(game.pending_pass.is_none());
+    }
+
+    let ball_before_contact = game.ball.position;
+    game.step(input).expect("cross authored contact event");
+
+    assert_eq!(game.stats.home_shots, 1);
+    assert_eq!(game.stats.home_passes, 0);
+    assert!(game.possession.is_none());
+    assert!(game.pending_pass.is_none());
+    assert_ne!(game.ball.position, ball_before_contact);
+    assert!(game.ball.velocity.length() > 1.0);
+}
+
+#[test]
+fn shot_contact_uses_current_lateral_input_for_spin() {
+    let mut game = Match::new(105, quick()).expect("valid settings");
+    give_home_control(&mut game);
+    let input = Input {
         movement: Vec3::new(0.0, 2.0, 0.0),
         shoot: true,
         ..Input::default()
-    });
-
-    assert_eq!(game.ball.spin, Vec3::Z * 22.0);
+    };
+    for _ in 0..kick_contact_steps(&game) {
+        game.step(input).expect("advance shot through contact");
+    }
+    assert_eq!(game.stats.home_shots, 1);
+    assert!(game.ball.spin.z > 20.0);
 }
 
 #[test]
@@ -182,39 +248,237 @@ fn controlled_player_receives_and_dribbles_the_ball() {
 }
 
 #[test]
-fn teammate_receiving_completes_a_pending_pass() {
+fn pass_contact_starts_a_pending_pass_but_only_reception_increments_pass_stats() {
     let mut game = Match::new(106, quick()).expect("valid settings");
+    give_home_control(&mut game);
     let passer = game.controlled_player;
     let receiver = 6;
-    game.home[passer].position = Vec3::ZERO;
-    game.home[receiver].position = Vec3::new(3.0, 0.0, 0.0);
-    game.ball.position = Vec3::new(0.58, 0.0, game.ball.radius);
-    game.possession = Some(Possession {
-        side: Side::Home,
-        player_id: passer,
-    });
-
-    game.apply_kick(Input {
+    let contact_steps = kick_contact_steps(&game);
+    let input = Input {
         pass: true,
         ..Input::default()
-    });
-    assert!(game.possession.is_none());
-    assert_eq!(game.stats.home_passes, 0);
-    assert!(game.pending_pass.is_some());
+    };
+    let attached_position = game.ball.position;
+    let attached_velocity = game.ball.velocity;
 
-    game.ball.position = game.home[receiver].position + Vec3::new(0.6, 0.0, game.ball.radius);
+    for _ in 0..contact_steps - 1 {
+        game.step(input).expect("advance before pass contact");
+        assert_eq!(game.ball.position, attached_position);
+        assert_eq!(game.ball.velocity, attached_velocity);
+        assert_eq!(game.stats.home_passes, 0);
+        assert!(game.pending_pass.is_none());
+    }
+    let ball_position_before_contact = game.ball.position;
+    game.step(input).expect("cross pass contact event");
+
+    assert_ne!(game.ball.position, ball_position_before_contact);
+    assert!(game.ball.velocity.length() > 1.0);
+    assert_eq!(game.stats.home_passes, 0);
+    assert!(game.possession.is_none());
+    assert!(game
+        .pending_pass
+        .is_some_and(|pass| { pass.side == Side::Home && pass.player_id == game.home[passer].id }));
+
+    game.home[receiver].position = game.home[passer].position + Vec3::X * 2.0;
+    game.ball.position = game.home[receiver].position + Vec3::X * 0.6 + Vec3::Z * game.ball.radius;
     game.ball.velocity = Vec3::ZERO;
     game.resolve_player_ball_collisions();
 
+    assert_eq!(game.stats.home_passes, 1);
     assert_eq!(
         game.possession,
         Some(Possession {
             side: Side::Home,
-            player_id: receiver
+            player_id: receiver,
         })
     );
-    assert_eq!(game.stats.home_passes, 1);
     assert!(game.pending_pass.is_none());
+}
+
+#[test]
+fn held_action_fires_once_and_release_rearms_the_next_kick() {
+    let mut game = Match::new(107, quick()).expect("valid settings");
+    let contact_steps = kick_contact_steps(&game);
+    let playback_steps = kick_playback_steps(&game);
+    let hold_steps = contact_steps + playback_steps + 10;
+    let input = Input {
+        shoot: true,
+        ..Input::default()
+    };
+
+    for _ in 0..hold_steps {
+        give_home_control(&mut game);
+        game.step(input).expect("hold shot input");
+    }
+    assert_eq!(game.stats.home_shots, 1);
+
+    give_home_control(&mut game);
+    game.step(Input::default()).expect("release shot input");
+    for _ in 0..contact_steps {
+        give_home_control(&mut game);
+        game.step(input).expect("press a second shot");
+    }
+    assert_eq!(game.stats.home_shots, 2);
+}
+
+#[test]
+fn pressing_shoot_while_pass_remains_held_starts_a_new_action_after_pass_followthrough() {
+    let mut game = Match::new(113, quick()).expect("valid settings");
+    let playback_steps = kick_playback_steps(&game);
+    let contact_steps = kick_contact_steps(&game);
+    let pass = Input {
+        pass: true,
+        ..Input::default()
+    };
+    for _ in 0..playback_steps + 5 {
+        give_home_control(&mut game);
+        game.step(pass).expect("complete held pass action");
+    }
+    assert_eq!(game.stats.home_shots, 0);
+
+    let pass_and_shoot = Input {
+        pass: true,
+        shoot: true,
+        ..Input::default()
+    };
+    for _ in 0..contact_steps {
+        give_home_control(&mut game);
+        game.step(pass_and_shoot)
+            .expect("start shot while pass key remains held");
+    }
+    assert_eq!(game.stats.home_shots, 1);
+}
+
+#[test]
+fn unavailable_control_does_not_start_or_defer_a_held_kick() {
+    let mut game = Match::new(108, quick()).expect("valid settings");
+    let contact_steps = kick_contact_steps(&game);
+    let input = Input {
+        shoot: true,
+        ..Input::default()
+    };
+    game.ball.position = game.home[game.controlled_player].position + Vec3::new(5.0, 0.0, 0.11);
+
+    for _ in 0..contact_steps + 5 {
+        game.step(input).expect("hold without ball control");
+    }
+    assert_eq!(game.stats.home_shots, 0);
+
+    for _ in 0..kick_playback_steps(&game) + 5 {
+        give_home_control(&mut game);
+        game.step(input)
+            .expect("continue holding after gaining control");
+    }
+    assert_eq!(game.stats.home_shots, 0);
+
+    give_home_control(&mut game);
+    game.step(Input::default())
+        .expect("release unavailable request");
+    for _ in 0..contact_steps {
+        give_home_control(&mut game);
+        game.step(input).expect("start a fresh valid shot");
+    }
+    assert_eq!(game.stats.home_shots, 1);
+}
+
+#[test]
+fn losing_control_before_contact_cancels_the_action() {
+    let mut game = Match::new(109, quick()).expect("valid settings");
+    give_home_control(&mut game);
+    let contact_steps = kick_contact_steps(&game);
+    let input = Input {
+        shoot: true,
+        ..Input::default()
+    };
+    for _ in 0..(contact_steps / 2) {
+        game.step(input).expect("begin shot action");
+    }
+
+    game.possession = Some(Possession {
+        side: Side::Away,
+        player_id: 0,
+    });
+    game.ball.position = game.away[0].position - Vec3::X * 0.58 + Vec3::Z * game.ball.radius;
+    for _ in 0..contact_steps {
+        game.step(input).expect("continue after losing control");
+    }
+
+    assert_eq!(game.stats.home_shots, 0);
+    assert_eq!(game.possession.map(|owner| owner.side), Some(Side::Away));
+}
+
+#[test]
+fn simultaneous_pass_and_shot_input_uses_shot_precedence() {
+    let mut game = Match::new(110, quick()).expect("valid settings");
+    give_home_control(&mut game);
+    let input = Input {
+        pass: true,
+        shoot: true,
+        ..Input::default()
+    };
+    for _ in 0..kick_contact_steps(&game) {
+        game.step(input).expect("advance simultaneous request");
+    }
+
+    assert_eq!(game.stats.home_shots, 1);
+    assert_eq!(game.stats.home_passes, 0);
+    assert!(game.pending_pass.is_none());
+}
+
+#[test]
+fn kick_event_playback_is_included_in_deterministic_match_hashes() {
+    let mut idle = Match::new(111, quick()).expect("valid settings");
+    let mut active = Match::new(111, quick()).expect("valid settings");
+    give_home_control(&mut idle);
+    give_home_control(&mut active);
+    idle.step(Input::default()).expect("idle step");
+    active
+        .step(Input {
+            shoot: true,
+            ..Input::default()
+        })
+        .expect("start playback");
+    assert_ne!(idle.state_hash(), active.state_hash());
+
+    let mut a = Match::new(111, quick()).expect("valid settings");
+    let mut b = Match::new(111, quick()).expect("valid settings");
+    give_home_control(&mut a);
+    give_home_control(&mut b);
+    let contact_steps = kick_contact_steps(&a);
+    for step in 0..(contact_steps + 10) {
+        let input = Input {
+            pass: step < 8,
+            shoot: step < contact_steps + 10,
+            ..Input::default()
+        };
+        a.step(input).expect("advance match a");
+        b.step(input).expect("advance match b");
+        assert_eq!(a.state_hash(), b.state_hash());
+    }
+}
+
+#[test]
+fn controlled_player_switch_cancels_an_in_progress_kick() {
+    let mut game = Match::new(112, quick()).expect("valid settings");
+    give_home_control(&mut game);
+    let original = game.controlled_player;
+    let input = Input {
+        shoot: true,
+        ..Input::default()
+    };
+    for _ in 0..8 {
+        game.step(input).expect("begin kick");
+    }
+    game.step(Input {
+        switch_player: true,
+        ..input
+    })
+    .expect("switch away from kicking player");
+    assert_ne!(game.controlled_player, original);
+    for _ in 0..(kick_contact_steps(&game) + kick_playback_steps(&game)) {
+        game.step(input).expect("held input after player switch");
+    }
+    assert_eq!(game.stats.home_shots, 0);
 }
 
 #[test]

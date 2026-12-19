@@ -1,7 +1,135 @@
-//! Player movement, keyboard kick behavior, formation data, and simple team steering.
+//! Player movement, animation-timed kick behavior, formation data, and simple team steering.
 
 use super::{Input, Match, PassOrigin, Player, Side};
+use anim::{
+    short_kick_clip, AnimationError, Bone as AnimBone, Clip, EventCursor, Skeleton, Transform,
+};
 use glam::Vec3;
+
+/// Pass or shot action stored for one short-kick playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KickAction {
+    Pass,
+    Shot,
+}
+
+#[derive(Clone, Debug)]
+struct KickPlayback {
+    action: KickAction,
+    player_id: usize,
+    cursor: EventCursor,
+    contacted: bool,
+}
+
+/// Event cursor and request latch for the authored procedural short-kick clip.
+#[derive(Clone, Debug)]
+pub(super) struct KickController {
+    /// Kept visible within the simulation crate so tests can derive boundaries from the clip.
+    pub(super) clip: Clip,
+    playback: Option<KickPlayback>,
+    pass_latched: bool,
+    shoot_latched: bool,
+}
+
+impl KickController {
+    pub(super) fn new() -> Result<Self, AnimationError> {
+        let bones = modelgen::PLAYER_SKELETON
+            .iter()
+            .map(|bone| {
+                let parent_start = bone
+                    .parent
+                    .map_or(Vec3::ZERO, |parent| modelgen::PLAYER_SKELETON[parent].start);
+                AnimBone {
+                    name: bone.name.to_owned(),
+                    parent: bone.parent,
+                    bind: Transform {
+                        translation: bone.start - parent_start,
+                        ..Transform::default()
+                    },
+                    length: bone.start.distance(bone.end),
+                }
+            })
+            .collect();
+        let skeleton = Skeleton::new(bones)?;
+        let clip = short_kick_clip(&skeleton)?;
+        clip.validate()?;
+        Ok(Self {
+            clip,
+            playback: None,
+            pass_latched: false,
+            shoot_latched: false,
+        })
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        input: Input,
+        player_id: usize,
+        has_control: bool,
+        dt: f32,
+    ) -> Result<Option<KickAction>, AnimationError> {
+        let shot_edge = input.shoot && !self.shoot_latched;
+        let pass_edge = input.pass && !self.pass_latched;
+        self.shoot_latched = input.shoot;
+        self.pass_latched = input.pass;
+        let rising_edge = if shot_edge {
+            Some(KickAction::Shot)
+        } else if pass_edge {
+            Some(KickAction::Pass)
+        } else {
+            None
+        };
+
+        if self.playback.is_none() && has_control {
+            if let Some(action) = rising_edge {
+                self.playback = Some(KickPlayback {
+                    action,
+                    player_id,
+                    cursor: EventCursor::default(),
+                    contacted: false,
+                });
+            }
+        }
+
+        let Some(mut playback) = self.playback.take() else {
+            return Ok(None);
+        };
+        if playback.player_id != player_id || (!has_control && !playback.contacted) {
+            return Ok(None);
+        }
+        let events = playback.cursor.advance(&self.clip, f64::from(dt))?;
+        let contact = events.iter().any(|event| event == "ball_contact");
+        playback.contacted |= contact;
+        let action = contact.then_some(playback.action);
+        if playback.cursor.elapsed() < f64::from(self.clip.duration) {
+            self.playback = Some(playback);
+        }
+        Ok(action)
+    }
+
+    pub(super) fn cancel_during_goal_pause(&mut self, input: Input) {
+        self.playback = None;
+        self.pass_latched = input.pass;
+        self.shoot_latched = input.shoot;
+    }
+
+    pub(super) fn hash_values(&self) -> [u64; 7] {
+        let mut values = [0; 7];
+        values[0] = u64::from(self.pass_latched);
+        values[1] = u64::from(self.shoot_latched);
+        if let Some(playback) = &self.playback {
+            values[2] = 1;
+            values[3] = match playback.action {
+                KickAction::Pass => 1,
+                KickAction::Shot => 2,
+            };
+            values[4] = playback.player_id as u64;
+            values[5] = playback.cursor.elapsed().to_bits();
+            values[6] = u64::from(playback.contacted);
+        }
+        values
+    }
+}
 
 impl Match {
     pub(super) fn update_players(&mut self, input: Input) {
@@ -42,21 +170,28 @@ impl Match {
         }
     }
 
-    pub(super) fn apply_kick(&mut self, input: Input) {
+    pub(super) fn can_control_ball_for_kick(&self) -> bool {
+        let Some(player) = self.home.get(self.controlled_player) else {
+            return false;
+        };
+        let owns_ball = self
+            .possession
+            .is_some_and(|owner| owner.side == Side::Home && owner.player_id == player.id);
+        let close_control = self.possession.is_none()
+            && player.position.distance(self.ball.position) <= 0.95
+            && self.ball.position.z <= 0.75;
+        owns_ball || close_control
+    }
+
+    pub(super) fn apply_kick(&mut self, action: KickAction, input: Input) {
         let idx = self
             .controlled_player
             .min(self.home.len().saturating_sub(1));
         let player_position = self.home[idx].position;
-        let owns_ball = self
-            .possession
-            .is_some_and(|owner| owner.side == Side::Home && owner.player_id == self.home[idx].id);
-        let close_control = self.possession.is_none()
-            && player_position.distance(self.ball.position) <= 0.95
-            && self.ball.position.z <= 0.75;
-        if !owns_ball && !close_control {
+        if !self.can_control_ball_for_kick() {
             return;
         }
-        if input.shoot {
+        if action == KickAction::Shot {
             let goal = Vec3::new(self.settings.field_length * 0.5, 0.0, 0.9);
             let aim = (goal - self.ball.position).normalize();
             let spread = (self.rng.unit_f32() - 0.5) * 0.10;
@@ -66,7 +201,7 @@ impl Match {
             self.possession = None;
             self.pending_pass = None;
             self.stats.home_shots = self.stats.home_shots.saturating_add(1);
-        } else if input.pass {
+        } else {
             let receiver = self
                 .home
                 .iter()

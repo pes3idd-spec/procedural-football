@@ -130,9 +130,9 @@ pub struct Ball {
 pub struct Input {
     /// Desired planar movement direction; normalized internally if necessary.
     pub movement: Vec3,
-    /// Request a forward pass if the controlled player can kick the ball.
+    /// Rising edge requests a forward pass; the authored `ball_contact` event applies it.
     pub pass: bool,
-    /// Request a shot if the controlled player can kick the ball.
+    /// Rising edge requests a shot; the authored `ball_contact` event applies it.
     pub shoot: bool,
     /// Move faster while held.
     pub sprint: bool,
@@ -181,6 +181,8 @@ pub enum SimError {
     InvalidTimestep,
     /// No player is available to control.
     NoPlayers,
+    /// The generated kick animation or its event data is invalid.
+    InvalidAnimation,
 }
 
 impl std::fmt::Display for SimError {
@@ -191,6 +193,7 @@ impl std::fmt::Display for SimError {
                 write!(f, "step duration must equal configured fixed timestep")
             }
             Self::NoPlayers => write!(f, "no players are available"),
+            Self::InvalidAnimation => write!(f, "kick animation data is invalid"),
         }
     }
 }
@@ -262,6 +265,7 @@ pub struct Match {
     switch_latched: bool,
     goal_pause: u16,
     pending_pass: Option<PassOrigin>,
+    kick_controller: gameplay::KickController,
 }
 
 impl Match {
@@ -311,6 +315,8 @@ impl Match {
                 });
             }
         }
+        let kick_controller =
+            gameplay::KickController::new().map_err(|_| SimError::InvalidAnimation)?;
         Ok(Self {
             settings,
             home,
@@ -332,6 +338,7 @@ impl Match {
             switch_latched: false,
             goal_pause: 0,
             pending_pass: None,
+            kick_controller,
         })
     }
 
@@ -379,6 +386,7 @@ impl Match {
         }
         if self.goal_pause > 0 {
             self.goal_pause -= 1;
+            self.kick_controller.cancel_during_goal_pause(input);
             self.update_players(input);
             return Ok(());
         }
@@ -388,7 +396,15 @@ impl Match {
         self.switch_latched = input.switch_player;
         self.update_players(input);
         self.sync_possession_ball();
-        self.apply_kick(input);
+        let player_id = self.home[self.controlled_player.min(self.home.len() - 1)].id;
+        let has_control = self.can_control_ball_for_kick();
+        let contact = self
+            .kick_controller
+            .advance(input, player_id, has_control, dt)
+            .map_err(|_| SimError::InvalidAnimation)?;
+        if let Some(action) = contact {
+            self.apply_kick(action, input);
+        }
         let previous_ball_position = self.ball.position;
         self.update_ball(dt, previous_ball_position);
         self.resolve_player_ball_collisions();
@@ -462,6 +478,9 @@ impl Match {
         add(&mut h, self.stats.home_passes as u64);
         add(&mut h, self.stats.away_passes as u64);
         add(&mut h, self.controlled_player as u64);
+        for value in self.kick_controller.hash_values() {
+            add(&mut h, value);
+        }
         add(&mut h, self.rng.state);
         h
     }

@@ -7,4 +7,6 @@ rust-version = "1.97"
 description = "Deterministic fixed-step football match simulation"
 
 [dependencies]
+anim = { path = "../anim" }
 glam.workspace = true
+modelgen = { path = "../modelgen" }
