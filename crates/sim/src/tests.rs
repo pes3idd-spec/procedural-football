@@ -711,6 +711,62 @@ fn pace_rating_changes_controlled_player_speed() {
 }
 
 #[test]
+fn goalkeeper_targets_defending_goal_and_predicts_shot_crossing_for_both_sides() {
+    let game = Match::new(123, quick()).expect("valid settings");
+    let home = gameplay::goalkeeper_target(
+        &game.home[0],
+        Vec3::new(-40.0, -0.5, game.ball.radius),
+        Vec3::new(-20.0, 6.0, 0.0),
+        game.settings.field_length,
+        game.settings.goal_width,
+    );
+    let away = gameplay::goalkeeper_target(
+        &game.away[0],
+        Vec3::new(40.0, 0.5, game.ball.radius),
+        Vec3::new(20.0, -6.0, 0.0),
+        game.settings.field_length,
+        game.settings.goal_width,
+    );
+
+    assert!((home.x + 51.5).abs() < 1.0e-5);
+    assert!((home.y - 2.95).abs() < 1.0e-5);
+    assert!((away.x - 51.5).abs() < 1.0e-5);
+    assert!((away.y + 2.95).abs() < 1.0e-5);
+    assert_eq!(home.z, 0.0);
+    assert_eq!(away.z, 0.0);
+}
+
+#[test]
+fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
+    let mut game = Match::new(124, quick()).expect("valid settings");
+    let keeper = game.home[0].id;
+    let keeper_start = Vec3::new(-45.0, 0.0, 0.0);
+    game.home[0].position = keeper_start;
+    game.home[0].velocity = Vec3::ZERO;
+    game.ball.position = Vec3::new(-48.0, 100.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    let target = gameplay::goalkeeper_target(
+        &game.home[0],
+        game.ball.position,
+        game.ball.velocity,
+        game.settings.field_length,
+        game.settings.goal_width,
+    );
+    let lateral_limit = (game.settings.goal_width * 0.5 - 0.5).max(0.0);
+    assert!(target.y.abs() <= lateral_limit);
+
+    let mut twin = game.clone();
+    game.step(Input::default()).expect("step goalkeeper AI");
+    twin.step(Input::default())
+        .expect("step deterministic twin");
+
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(game.home[0].position.x < keeper_start.x);
+    assert!(game.home[0].position.x >= -game.settings.field_length * 0.5 + 0.5);
+    assert_eq!(game.home[0].id, keeper);
+}
+
+#[test]
 fn stamina_is_bounded_finite_and_included_in_state_hash() {
     let mut game = Match::new(122, quick()).expect("valid settings");
     let initial_hash = game.state_hash();

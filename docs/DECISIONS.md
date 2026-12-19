@@ -58,6 +58,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Track stamina as a normalized 0–1 value in match state. Apply per-fixed-step exertion drain while running (more at near-sprint effort), recover only while nearly stationary, and reduce attainable pace smoothly down to 72% of fresh speed at empty stamina. These rates are first-pass playability values, not empirically calibrated football data.
 - Hash pace and stamina so fixed-step seeded runs include fatigue in their deterministic state identity. This slice does not implement tactical substitutions, injury/fatigue UI or stamina-aware AI decision-making; M5 remains incomplete.
 
+### M5 goalkeeper positioning slice
+
+- Reserve stable roster ID 0 as the goalkeeper for each side. During AI movement, place the keeper 1.0 m in front of its defended goal line, track the ball's current lateral coordinate, and predict a goal-line crossing only when the ball is moving toward that goal and would arrive within 2.0 s. Clamp the target 0.5 m inside each post center and reuse ordinary acceleration, pace and stamina handling. This deterministic positioning-only slice does not implement keeper catches, dives, saves, rushing, distribution, dedicated animation/IK or goal-kick behavior; it is not full goalkeeper AI.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

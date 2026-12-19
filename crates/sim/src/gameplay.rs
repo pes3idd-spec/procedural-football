@@ -6,6 +6,10 @@ use anim::{
 };
 use glam::Vec3;
 
+const GOALKEEPER_LINE_OFFSET: f32 = 1.0;
+const GOALKEEPER_POST_CLEARANCE: f32 = 0.5;
+const GOALKEEPER_PREDICTION_SECONDS: f32 = 2.0;
+
 /// Pass or shot action stored for one short-kick playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum KickAction {
@@ -141,7 +145,9 @@ impl Match {
     pub(super) fn update_players(&mut self, input: Input) {
         let width = self.settings.field_width;
         let length = self.settings.field_length;
+        let goal_width = self.settings.goal_width;
         let ball_pos = self.ball.position;
+        let ball_velocity = self.ball.velocity;
         let controlled = self.controlled_player;
         let dt = self.settings.fixed_dt;
         for (team_side, team) in [(Side::Home, &mut self.home), (Side::Away, &mut self.away)] {
@@ -155,7 +161,11 @@ impl Match {
                     let speed = movement_speed(player, sprinting);
                     move_dir * speed * if sprinting { 1.0 } else { 0.68 }
                 } else {
-                    let target = ai_target(player, ball_pos, length);
+                    let target = if player.id == 0 {
+                        goalkeeper_target(player, ball_pos, ball_velocity, length, goal_width)
+                    } else {
+                        ai_target(player, ball_pos, length)
+                    };
                     let delta = target - player.position;
                     if delta.length() > 0.15 {
                         delta.normalize() * movement_speed(player, false) * 0.68
@@ -299,4 +309,33 @@ fn ai_target(player: &Player, ball: Vec3, length: f32) -> Vec3 {
         target.x += player.side.sign() * 0.5;
         target
     }
+}
+
+pub(super) fn goalkeeper_target(
+    player: &Player,
+    ball_position: Vec3,
+    ball_velocity: Vec3,
+    field_length: f32,
+    goal_width: f32,
+) -> Vec3 {
+    let goal_direction = -player.side.sign();
+    let goal_line_x = goal_direction * field_length * 0.5;
+    let target_x = goal_line_x - goal_direction * GOALKEEPER_LINE_OFFSET;
+    let predicted_time = if ball_velocity.x * goal_direction > 0.0 {
+        let time = (target_x - ball_position.x) / ball_velocity.x;
+        (0.0..=GOALKEEPER_PREDICTION_SECONDS)
+            .contains(&time)
+            .then_some(time)
+    } else {
+        None
+    };
+    let predicted_y = predicted_time
+        .map(|time| ball_position.y + ball_velocity.y * time)
+        .unwrap_or(ball_position.y);
+    let lateral_limit = (goal_width * 0.5 - GOALKEEPER_POST_CLEARANCE).max(0.0);
+    Vec3::new(
+        target_x,
+        predicted_y.clamp(-lateral_limit, lateral_limit),
+        0.0,
+    )
 }
