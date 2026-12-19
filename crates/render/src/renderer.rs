@@ -2,13 +2,16 @@ use std::sync::Arc;
 use std::{fs::File, path::Path};
 
 use crate::camera::FlyCamera;
-use anim::gait;
+use anim::{
+    apply_two_bone_ik_pose, evaluate_global_transforms, locomotion_pose_into, Bone as AnimBone,
+    FootLockState, Pose, Skeleton, SkinningPalette, Transform, TwoBoneChain,
+};
 use anyhow::{anyhow, Context, Result};
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use modelgen::{
-    box_mesh, football_ball, football_pitch, regulation_goal, stadium_shell, Mesh, PitchConfig,
-    PlayerColors, Vertex,
+    box_mesh, football_ball, football_pitch, regulation_goal, stadium_shell, GeneratedPlayer, Mesh,
+    PitchConfig, PlayerColors, Vertex,
 };
 use ui::{UiCanvas, UiVertex};
 use wgpu::util::DeviceExt;
@@ -30,6 +33,8 @@ pub struct PlayerFrame {
     pub velocity: Vec3,
     /// Zero for home, one for away.
     pub team: usize,
+    /// Stable identity within the team, used to reset stance anchors on switches.
+    pub player_id: usize,
     /// Use the contrasting generated goalkeeper kit.
     pub goalkeeper: bool,
     /// Add the controlled-player marker.
@@ -86,6 +91,155 @@ struct UiUniform {
     viewport: [f32; 4],
 }
 
+struct RiggedPlayer {
+    generated: GeneratedPlayer,
+    skeleton: Skeleton,
+    palette: SkinningPalette,
+    pose: Pose,
+    global_scratch: Vec<Mat4>,
+    bind_positions: Vec<Vec3>,
+    bind_normals: Vec<Vec3>,
+    joints: Vec<[u16; 4]>,
+    weights: Vec<[f32; 4]>,
+    skinned_positions: Vec<Vec3>,
+    skinned_normals: Vec<Vec3>,
+}
+
+impl RiggedPlayer {
+    fn new(generated: GeneratedPlayer) -> Result<Self> {
+        let bones = generated
+            .skeleton
+            .iter()
+            .map(|bone| {
+                let parent_start = bone
+                    .parent
+                    .map_or(Vec3::ZERO, |parent| generated.skeleton[parent].start);
+                AnimBone {
+                    name: bone.name.to_owned(),
+                    parent: bone.parent,
+                    bind: Transform {
+                        translation: bone.start - parent_start,
+                        rotation: Quat::IDENTITY,
+                        scale: Vec3::ONE,
+                    },
+                    length: bone.start.distance(bone.end),
+                }
+            })
+            .collect();
+        let skeleton = Skeleton::new(bones)?;
+        let palette = SkinningPalette::new(&skeleton)?;
+        let pose = skeleton.bind_pose();
+        let mut global_scratch = Vec::with_capacity(skeleton.bones.len());
+        evaluate_global_transforms(&skeleton, &pose, &mut global_scratch)?;
+        for (index, bone) in generated.skeleton.iter().enumerate() {
+            let origin = global_scratch[index].transform_point3(Vec3::ZERO);
+            if origin.distance(bone.start) > 1.0e-4 {
+                return Err(anyhow!(
+                    "generated rig hierarchy does not reproduce bind joint {index}"
+                ));
+            }
+        }
+
+        let bind_positions = generated
+            .mesh
+            .vertices
+            .iter()
+            .map(Vertex::position_vec3)
+            .collect::<Vec<_>>();
+        let bind_normals = generated
+            .mesh
+            .vertices
+            .iter()
+            .map(Vertex::normal_vec3)
+            .collect::<Vec<_>>();
+        let joints = generated
+            .skin_weights
+            .iter()
+            .map(|weight| weight.joints)
+            .collect::<Vec<_>>();
+        let weights = generated
+            .skin_weights
+            .iter()
+            .map(|weight| weight.weights)
+            .collect::<Vec<_>>();
+        let vertex_count = generated.mesh.vertices.len();
+        Ok(Self {
+            generated,
+            skeleton,
+            palette,
+            pose,
+            global_scratch,
+            bind_positions,
+            bind_normals,
+            joints,
+            weights,
+            skinned_positions: Vec::with_capacity(vertex_count),
+            skinned_normals: Vec::with_capacity(vertex_count),
+        })
+    }
+
+    fn update_locomotion(
+        &mut self,
+        speed: f32,
+        phase: f32,
+        root_transform: Mat4,
+        foot_lock: &mut FootLockState,
+    ) -> Result<()> {
+        locomotion_pose_into(&self.skeleton, speed, phase, &mut self.pose)?;
+        evaluate_global_transforms(&self.skeleton, &self.pose, &mut self.global_scratch)?;
+        if speed >= 0.15 {
+            let ankles = [
+                self.global_scratch[12].transform_point3(Vec3::ZERO),
+                self.global_scratch[20].transform_point3(Vec3::ZERO),
+            ];
+            let targets = foot_lock.update(phase, root_transform, ankles)?;
+            for (target, chain) in [
+                (
+                    targets[0],
+                    TwoBoneChain {
+                        upper: 10,
+                        lower: 11,
+                        end: 12,
+                    },
+                ),
+                (
+                    targets[1],
+                    TwoBoneChain {
+                        upper: 18,
+                        lower: 19,
+                        end: 20,
+                    },
+                ),
+            ] {
+                if let Some(target) = target {
+                    let pole =
+                        self.global_scratch[chain.lower].transform_point3(Vec3::ZERO) + Vec3::Z;
+                    apply_two_bone_ik_pose(
+                        &self.skeleton,
+                        &mut self.pose,
+                        chain,
+                        target,
+                        pole,
+                        &mut self.global_scratch,
+                    )?;
+                }
+            }
+        } else {
+            foot_lock.reset();
+        }
+        self.palette.update_pose(&self.skeleton, &self.pose)?;
+        self.palette.skin_vertices(
+            &self.bind_positions,
+            &self.bind_normals,
+            &self.joints,
+            &self.weights,
+            &mut self.skinned_positions,
+            &mut self.skinned_normals,
+        )?;
+        Ok(())
+    }
+}
+
 /// Wgpu surface renderer with generated stadium, team, football, and HUD geometry.
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
@@ -115,12 +269,14 @@ pub struct Renderer {
     msaa_view: wgpu::TextureView,
     depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
-    player_models: [Mesh; 4],
+    player_models: [RiggedPlayer; 4],
     catalog_models: Vec<Mesh>,
     ball_model: Mesh,
     marker_model: Mesh,
     dynamic_vertices: Vec<Vertex>,
     dynamic_indices: Vec<u32>,
+    foot_lock: FootLockState,
+    last_animated_player: Option<(usize, usize)>,
     ui_vertices: Vec<UiVertex>,
     camera_target: Vec3,
     size: (u32, u32),
@@ -489,15 +645,15 @@ impl Renderer {
         if catalog_models.len() != modelgen::PLAYER_CATALOG_LEN {
             return Err(anyhow!("generated model catalog has an unexpected length"));
         }
-        let make_player = |colors: PlayerColors, goalkeeper: bool| -> Result<Mesh> {
+        let make_player = |colors: PlayerColors, goalkeeper: bool| -> Result<RiggedPlayer> {
             let appearance = modelgen::PlayerAppearance {
                 colors,
                 goalkeeper,
                 ..modelgen::PlayerAppearance::default()
             };
-            modelgen::generate_player_model(&appearance)
-                .map(|player| player.mesh)
-                .map_err(anyhow::Error::new)
+            let generated =
+                modelgen::generate_player_model(&appearance).map_err(anyhow::Error::new)?;
+            RiggedPlayer::new(generated)
         };
         let player_models = [
             make_player(
@@ -603,6 +759,8 @@ impl Renderer {
             marker_model,
             dynamic_vertices: Vec::with_capacity(96_000),
             dynamic_indices: Vec::with_capacity(400_000),
+            foot_lock: FootLockState::default(),
+            last_animated_player: None,
             ui_vertices: Vec::with_capacity(50_000),
             camera_target: Vec3::ZERO,
             size: (size.width.max(1), size.height.max(1)),
@@ -651,7 +809,10 @@ impl Renderer {
         scene: &FrameScene<'_>,
         canvas: &UiCanvas,
     ) -> std::result::Result<RenderStats, wgpu::SurfaceError> {
-        self.update_dynamic_geometry(scene);
+        self.update_dynamic_geometry(scene).map_err(|error| {
+            log::error!("updating animated player geometry failed: {error:#}");
+            wgpu::SurfaceError::Other
+        })?;
         let desired_target = if scene.viewer_mode {
             Vec3::new(0.0, 0.9, 0.0)
         } else {
@@ -784,7 +945,7 @@ impl Renderer {
     ) -> Result<()> {
         let width = width.clamp(320, 3840);
         let height = height.clamp(240, 2160);
-        self.update_dynamic_geometry(scene);
+        self.update_dynamic_geometry(scene)?;
         let target = if scene.viewer_mode {
             Vec3::new(0.0, 0.9, 0.0)
         } else {
@@ -992,9 +1153,10 @@ impl Renderer {
         Ok(())
     }
 
-    fn update_dynamic_geometry(&mut self, scene: &FrameScene<'_>) {
+    fn update_dynamic_geometry(&mut self, scene: &FrameScene<'_>) -> Result<()> {
         self.dynamic_vertices.clear();
         self.dynamic_indices.clear();
+        let mut controlled_seen = false;
         for player in scene.players {
             let model_index = match (player.team.min(1), player.goalkeeper) {
                 (0, false) => 0,
@@ -1012,21 +1174,51 @@ impl Renderer {
                     &mut self.dynamic_indices,
                 );
             }
-            let bob = gait(player.velocity.length(), scene.time, 1.3).0;
+            let speed = player.velocity.length();
             let yaw = player.velocity.x.atan2(player.velocity.y);
             let transform =
-                Mat4::from_translation(Vec3::new(player.position.x, bob, player.position.y))
+                Mat4::from_translation(Vec3::new(player.position.x, 0.0, player.position.y))
                     * Mat4::from_rotation_y(yaw);
-            let model = player
+            if let Some(model) = player
                 .catalog_index
                 .and_then(|index| self.catalog_models.get(index))
-                .unwrap_or(&self.player_models[model_index]);
-            append_mesh(
-                model,
-                transform,
-                &mut self.dynamic_vertices,
-                &mut self.dynamic_indices,
-            );
+            {
+                append_mesh(
+                    model,
+                    transform,
+                    &mut self.dynamic_vertices,
+                    &mut self.dynamic_indices,
+                );
+            } else if player.controlled {
+                controlled_seen = true;
+                let identity = (player.team.min(1), player.player_id);
+                if self.last_animated_player != Some(identity) {
+                    self.foot_lock.reset();
+                }
+                self.last_animated_player = Some(identity);
+                let phase = scene.time * (1.6 + speed * 0.38) * std::f32::consts::TAU;
+                let model = &mut self.player_models[model_index];
+                model.update_locomotion(speed, phase, transform, &mut self.foot_lock)?;
+                append_skinned_mesh(
+                    &model.generated.mesh,
+                    &model.skinned_positions,
+                    &model.skinned_normals,
+                    transform,
+                    &mut self.dynamic_vertices,
+                    &mut self.dynamic_indices,
+                );
+            } else {
+                append_mesh(
+                    &self.player_models[model_index].generated.mesh,
+                    transform,
+                    &mut self.dynamic_vertices,
+                    &mut self.dynamic_indices,
+                );
+            }
+        }
+        if !controlled_seen {
+            self.foot_lock.reset();
+            self.last_animated_player = None;
         }
         let ball_position = scene.ball_position;
         let ball_transform =
@@ -1038,6 +1230,7 @@ impl Renderer {
             &mut self.dynamic_vertices,
             &mut self.dynamic_indices,
         );
+        Ok(())
     }
 
     fn encode_shadow_pass(&self, encoder: &mut wgpu::CommandEncoder) {
@@ -1174,6 +1367,26 @@ fn append_mesh(mesh: &Mesh, transform: Mat4, vertices: &mut Vec<Vertex>, indices
         let normal = normal_matrix
             .transform_vector3(vertex.normal_vec3())
             .normalize_or_zero();
+        Vertex::new(position, normal, vertex.color)
+    }));
+    indices.extend(mesh.indices.iter().map(|index| base + *index));
+}
+
+fn append_skinned_mesh(
+    mesh: &Mesh,
+    positions: &[Vec3],
+    normals: &[Vec3],
+    transform: Mat4,
+    vertices: &mut Vec<Vertex>,
+    indices: &mut Vec<u32>,
+) {
+    debug_assert_eq!(mesh.vertices.len(), positions.len());
+    debug_assert_eq!(mesh.vertices.len(), normals.len());
+    let base = vertices.len() as u32;
+    let normal_matrix = Mat3::from_mat4(transform).inverse().transpose();
+    vertices.extend(mesh.vertices.iter().enumerate().map(|(index, vertex)| {
+        let position = transform.transform_point3(positions[index]);
+        let normal = normal_matrix.mul_vec3(normals[index]).normalize_or_zero();
         Vertex::new(position, normal, vertex.color)
     }));
     indices.extend(mesh.indices.iter().map(|index| base + *index));
@@ -1363,5 +1576,33 @@ mod tests {
         let ball = football_ball(0.11, [1.0; 4], [0.0, 0.0, 0.0, 1.0]);
         let bounds = ball.bounds().expect("ball mesh");
         assert!(bounds.max.x - bounds.min.x < 0.23);
+    }
+
+    #[test]
+    fn generated_player_bind_pose_is_identity_and_run_cycle_deforms_vertices() {
+        let generated = modelgen::generate_player_model(&modelgen::PlayerAppearance::default())
+            .expect("generated player");
+        let mut player = RiggedPlayer::new(generated).expect("valid animation rig");
+        let mut foot_lock = FootLockState::default();
+        player
+            .update_locomotion(0.0, 0.0, Mat4::IDENTITY, &mut foot_lock)
+            .expect("bind pose skinning");
+        for (skinned, original) in player.skinned_positions.iter().zip(&player.bind_positions) {
+            assert!(skinned.distance(*original) < 1.0e-4);
+        }
+
+        let bind_positions = player.skinned_positions.clone();
+        player
+            .update_locomotion(6.0, 0.65, Mat4::IDENTITY, &mut foot_lock)
+            .expect("running pose skinning");
+        assert!(player
+            .skinned_positions
+            .iter()
+            .all(|position| position.is_finite()));
+        assert!(player
+            .skinned_positions
+            .iter()
+            .zip(bind_positions)
+            .any(|(running, bind)| running.distance(bind) > 0.01));
     }
 }
