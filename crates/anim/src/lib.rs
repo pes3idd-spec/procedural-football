@@ -6,9 +6,11 @@
 
 use glam::{Quat, Vec3};
 
+mod kick;
 mod locomotion;
 mod skinning;
 
+pub use kick::{short_kick_clip, validate_kick_clip, EventCursor};
 pub use locomotion::{apply_two_bone_ik_pose, locomotion_pose_into, FootLockState, TwoBoneChain};
 pub use skinning::{evaluate_global_transforms, SkinningPalette};
 
@@ -159,6 +161,48 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Validates clip duration, ordered keyframes, pose transforms and ordered events.
+    pub fn validate(&self) -> Result<(), AnimationError> {
+        if !self.duration.is_finite()
+            || self.duration <= 0.0
+            || self.keyframes.is_empty()
+            || self.keyframes[0].time != 0.0
+        {
+            return Err(AnimationError::InvalidClip);
+        }
+        let bone_count = self.keyframes[0].pose.bones.len();
+        let mut previous = -1.0_f32;
+        for frame in &self.keyframes {
+            if !frame.time.is_finite()
+                || frame.time < 0.0
+                || frame.time > self.duration
+                || frame.time <= previous
+                || frame.pose.bones.len() != bone_count
+                || frame.pose.bones.iter().any(|bone| {
+                    !bone.translation.is_finite()
+                        || !bone.rotation.is_finite()
+                        || bone.rotation.length_squared() < 1.0e-8
+                        || !bone.scale.is_finite()
+                })
+            {
+                return Err(AnimationError::InvalidClip);
+            }
+            previous = frame.time;
+        }
+        let mut previous_event = -1.0_f32;
+        for event in &self.events {
+            if !event.time.is_finite()
+                || event.time < 0.0
+                || event.time >= self.duration
+                || event.time < previous_event
+            {
+                return Err(AnimationError::InvalidClip);
+            }
+            previous_event = event.time;
+        }
+        Ok(())
+    }
+
     /// Samples a pose at clip-local time using lerp/slerp between keyframes.
     pub fn sample(&self, time: f32) -> Result<Pose, AnimationError> {
         if !self.duration.is_finite()

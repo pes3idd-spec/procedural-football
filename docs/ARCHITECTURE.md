@@ -8,7 +8,7 @@ The application is a native Rust desktop executable. `winit` owns the OS window 
 | --- | --- |
 | `modelgen` | CPU-side mesh primitives, football pitch/stadium pieces, player/ball geometry, bounds and mesh validation. |
 | `sim` | Deterministic fixed-step match state, teams, player movement, possession/receiving, ball behavior, goal-net spring state, scoring and basic AI. |
-| `anim` | Small custom animation primitives, interpolation/blending helpers, gait and analytic two-bone IK utilities. |
+| `anim` | Custom animation primitives, interpolation/blending, procedural gait, analytic two-bone IK, and a Rust-authored short-kick clip with deterministic event playback. |
 | `render` | Native surface/device setup, WGSL pipelines, procedural stadium/player/ball draw data, HUD pass and offscreen PNG readback. |
 | `ui` | Resolution-aware batched rectangles, generated pixel glyphs and indexed 2D HUD geometry. |
 | `audio` | Synthesized effect samples and optional Windows audio output; the absence of an audio device is non-fatal. |
@@ -20,6 +20,8 @@ The game initializes settings and a seeded match, then creates a native `winit` 
 
 The match simulator uses its own deterministic PCG32 generator and fixed-step input/state updates. Possession attaches the ball to a stable player identity while receiving traps slow nearby balls; successful teammate receptions complete pending passes. Valid goals inject impulses into a damped 9×5 net-state grid. The renderer maps columns to pitch-width/world-Z and rows to height/world-Y; spring displacement moves each rear-net strand inward along signed world X for the positive- and negative-X goals. Bilinear sampling converts the node grid to strand positions, and reusable dynamic vertex/index buffers avoid per-frame geometry allocations. This is visual deformation only: there is no physical ball/net collision or absorption. Headless mode avoids creating a window or graphics device and runs the same simulation loop, which makes deterministic hashes and CI smoke tests repeatable. Screenshot mode creates a hidden native window, renders a single scene into an offscreen multisampled target, maps the image back to CPU memory, and encodes PNG bytes. Adapter selection first requests a high-performance compatible adapter and then asks for a fallback adapter (including WARP where exposed by the platform) if the preferred request fails.
 
+`anim::short_kick_clip(&skeleton)` provides a sampleable, non-looping authored clip for a validated standard 22-joint skeleton. Keyframes contain full parent-local transforms copied from that skeleton bind pose, with authored local rotations composed onto bind rotations; callers must supply the same skeleton used for skinning. `EventCursor` advances monotonically in seconds and reports event labels crossed in `(previous_time, next_time]`; it clamps non-looping playback, orders repeated loop events by absolute occurrence, and rejects invalid advances. The `ball_contact` marker is data only: the game/simulation does not consume it to trigger a kick.
+
 ## Dependency policy
 
 Direct dependencies are limited to the specification’s low-level list: `winit`, `wgpu`, `pollster`, `glam`, `bytemuck`, `cpal` (Windows only), `serde`, `serde_json`, `log`, `env_logger`, `anyhow`, and `png` for screenshots. The entire workspace is pinned by `Cargo.lock`; every crate has `#![forbid(unsafe_code)]` where application code is defined. Transitive dependencies are locked, not vendored.
@@ -30,4 +32,4 @@ GitHub Actions targets `x86_64-pc-windows-msvc` on `windows-latest`. Desktop rel
 
 ## Deliberate current simplifications
 
-This is a prototype architecture, not a completed simulation or renderer. The renderer currently uses low-poly static/generated meshes and a simple following camera, not a full skinned-character pipeline, shadow map, multi-camera system or high-performance crowd instancing. The simulator currently covers a deliberately small subset of football rules. These features and their present state are listed in [known limitations](KNOWN_LIMITATIONS.md).
+This is a prototype architecture, not a completed simulation or renderer. The renderer has a directional shadow map and dynamically deformed rear-net strands, but still uses low-poly generated meshes, CPU skinning only for the controlled player, a simple following camera, no multi-camera system and no high-performance crowd instancing. The simulator currently covers a deliberately small subset of football rules; net strands are visual only and do not absorb or collide with the ball. These features and their present state are listed in [known limitations](KNOWN_LIMITATIONS.md).
