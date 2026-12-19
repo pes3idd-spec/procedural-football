@@ -21,10 +21,21 @@ use winit::window::Window;
 
 const SAMPLE_COUNT: u32 = 4;
 const SHADOW_MAP_SIZE: u32 = 2048;
+const KICK_TRANSITION_SECONDS: f32 = 0.12;
 const WORLD_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
 const UI_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
     wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+
+fn kick_blend_weight(time: f32, duration: f32) -> f32 {
+    if !time.is_finite() || !duration.is_finite() || duration <= 0.0 {
+        return 0.0;
+    }
+    let fade = (time / KICK_TRANSITION_SECONDS)
+        .clamp(0.0, 1.0)
+        .min(((duration - time) / KICK_TRANSITION_SECONDS).clamp(0.0, 1.0));
+    fade * fade * (3.0 - 2.0 * fade)
+}
 
 /// One footballer passed from the simulation to the renderer.
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +114,8 @@ struct RiggedPlayer {
     kick_clip: Clip,
     palette: SkinningPalette,
     pose: Pose,
+    kick_pose: Pose,
+    locomotion_pose: Pose,
     global_scratch: Vec<Mat4>,
     bind_positions: Vec<Vec3>,
     bind_normals: Vec<Vec3>,
@@ -137,6 +150,8 @@ impl RiggedPlayer {
         let kick_clip = short_kick_clip(&skeleton)?;
         let palette = SkinningPalette::new(&skeleton)?;
         let pose = skeleton.bind_pose();
+        let kick_pose = pose.clone();
+        let locomotion_pose = pose.clone();
         let mut global_scratch = Vec::with_capacity(skeleton.bones.len());
         evaluate_global_transforms(&skeleton, &pose, &mut global_scratch)?;
         for (index, bone) in generated.skeleton.iter().enumerate() {
@@ -177,6 +192,8 @@ impl RiggedPlayer {
             kick_clip,
             palette,
             pose,
+            kick_pose,
+            locomotion_pose,
             global_scratch,
             bind_positions,
             bind_normals,
@@ -194,8 +211,24 @@ impl RiggedPlayer {
         root_transform: Mat4,
         foot_lock: &mut FootLockState,
     ) -> Result<()> {
-        locomotion_pose_into(&self.skeleton, speed, phase, &mut self.pose)?;
-        evaluate_global_transforms(&self.skeleton, &self.pose, &mut self.global_scratch)?;
+        self.sample_locomotion_pose(speed, phase, root_transform, foot_lock)?;
+        self.pose.bones.copy_from_slice(&self.locomotion_pose.bones);
+        self.skin_current_pose()
+    }
+
+    fn sample_locomotion_pose(
+        &mut self,
+        speed: f32,
+        phase: f32,
+        root_transform: Mat4,
+        foot_lock: &mut FootLockState,
+    ) -> Result<()> {
+        locomotion_pose_into(&self.skeleton, speed, phase, &mut self.locomotion_pose)?;
+        evaluate_global_transforms(
+            &self.skeleton,
+            &self.locomotion_pose,
+            &mut self.global_scratch,
+        )?;
         if speed >= 0.15 {
             let ankles = [
                 self.global_scratch[12].transform_point3(Vec3::ZERO),
@@ -225,7 +258,7 @@ impl RiggedPlayer {
                         self.global_scratch[chain.lower].transform_point3(Vec3::ZERO) + Vec3::Z;
                     apply_two_bone_ik_pose(
                         &self.skeleton,
-                        &mut self.pose,
+                        &mut self.locomotion_pose,
                         chain,
                         target,
                         pole,
@@ -236,12 +269,24 @@ impl RiggedPlayer {
         } else {
             foot_lock.reset();
         }
-        self.skin_current_pose()
+        Ok(())
     }
 
-    fn update_kick(&mut self, time: f32, foot_lock: &mut FootLockState) -> Result<()> {
-        foot_lock.reset();
-        self.kick_clip.sample_into(time, &mut self.pose)?;
+    fn update_kick(
+        &mut self,
+        time: f32,
+        speed: f32,
+        phase: f32,
+        root_transform: Mat4,
+        foot_lock: &mut FootLockState,
+    ) -> Result<()> {
+        self.sample_locomotion_pose(speed, phase, root_transform, foot_lock)?;
+        self.kick_clip.sample_into(time, &mut self.kick_pose)?;
+        self.locomotion_pose.blend_into(
+            &self.kick_pose,
+            kick_blend_weight(time, self.kick_clip.duration),
+            &mut self.pose,
+        )?;
         self.skin_current_pose()
     }
 
@@ -1218,7 +1263,7 @@ impl Renderer {
                 let phase = scene.time * (1.6 + speed * 0.38) * std::f32::consts::TAU;
                 let model = &mut self.player_models[model_index];
                 if let Some(kick_time) = player.kick_time {
-                    model.update_kick(kick_time, &mut self.foot_lock)?;
+                    model.update_kick(kick_time, speed, phase, transform, &mut self.foot_lock)?;
                 } else {
                     model.update_locomotion(speed, phase, transform, &mut self.foot_lock)?;
                 }
@@ -1621,7 +1666,13 @@ mod tests {
         let mut player = RiggedPlayer::new(generated).expect("valid animation rig");
         let bind_positions = player.bind_positions.clone();
         player
-            .update_kick(0.42, &mut FootLockState::default())
+            .update_kick(
+                0.42,
+                0.0,
+                0.0,
+                Mat4::IDENTITY,
+                &mut FootLockState::default(),
+            )
             .expect("authored mid-kick pose skinning");
         assert!(player
             .skinned_positions
@@ -1632,5 +1683,17 @@ mod tests {
             .iter()
             .zip(bind_positions)
             .any(|(kicking, bind)| kicking.distance(bind) > 0.01));
+    }
+
+    #[test]
+    fn kick_pose_crossfades_smoothly_at_both_ends_of_the_clip() {
+        let duration = 0.8;
+        assert_eq!(kick_blend_weight(0.0, duration), 0.0);
+        assert!((kick_blend_weight(0.06, duration) - 0.5).abs() < 1.0e-6);
+        assert_eq!(kick_blend_weight(0.12, duration), 1.0);
+        assert_eq!(kick_blend_weight(0.42, duration), 1.0);
+        assert!((kick_blend_weight(0.74, duration) - 0.5).abs() < 1.0e-6);
+        assert_eq!(kick_blend_weight(duration, duration), 0.0);
+        assert_eq!(kick_blend_weight(f32::NAN, duration), 0.0);
     }
 }

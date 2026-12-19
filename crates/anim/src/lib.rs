@@ -62,6 +62,28 @@ impl Pose {
         }
     }
 
+    /// Blends `other` into this pose using reusable output storage.
+    ///
+    /// Translation and scale are interpolated linearly and rotations with slerp.
+    /// The method performs no allocation and requires all poses to have the same size.
+    pub fn blend_into(
+        &self,
+        other: &Self,
+        weight: f32,
+        output: &mut Self,
+    ) -> Result<(), AnimationError> {
+        if self.bones.len() != other.bones.len() || self.bones.len() != output.bones.len() {
+            return Err(AnimationError::PoseSizeMismatch);
+        }
+        if !weight.is_finite() {
+            return Err(AnimationError::InvalidPose);
+        }
+        for ((out, a), b) in output.bones.iter_mut().zip(&self.bones).zip(&other.bones) {
+            *out = a.interpolate(*b, weight);
+        }
+        Ok(())
+    }
+
     /// Blends another pose into this pose, requiring matching bone counts.
     pub fn blend(&self, other: &Self, weight: f32) -> Result<Self, AnimationError> {
         if self.bones.len() != other.bones.len() {
@@ -429,6 +451,29 @@ mod tests {
         assert_eq!(
             blend_1d(&a, &b, 2.0, 0.0, 1.0).expect("blend").bones[0].translation,
             Vec3::X
+        );
+    }
+
+    #[test]
+    fn reusable_pose_blend_interpolates_and_rejects_invalid_inputs() {
+        let base = Pose::identity(1);
+        let mut overlay = Pose::identity(1);
+        overlay.bones[0].translation = Vec3::X;
+        overlay.bones[0].rotation = Quat::from_rotation_z(1.0);
+        let mut output = Pose::identity(1);
+
+        base.blend_into(&overlay, 0.5, &mut output)
+            .expect("blend into reusable storage");
+        assert_eq!(output.bones[0].translation, Vec3::X * 0.5);
+        assert!((output.bones[0].rotation.length() - 1.0).abs() < 1.0e-5);
+
+        assert_eq!(
+            base.blend_into(&overlay, f32::NAN, &mut output),
+            Err(AnimationError::InvalidPose)
+        );
+        assert_eq!(
+            base.blend_into(&Pose::identity(2), 0.5, &mut output),
+            Err(AnimationError::PoseSizeMismatch)
         );
     }
 
