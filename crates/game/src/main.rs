@@ -492,20 +492,27 @@ impl GameApp {
                     player_id: index,
                     goalkeeper: false,
                     controlled: false,
+                    kick_time: None,
                     catalog_index: Some(index),
                 });
             }
             return;
         }
+        let active_kick = self.match_state.active_kick_animation();
         self.players
-            .extend(self.match_state.home.iter().map(|player| PlayerFrame {
-                position: player.position,
-                velocity: player.velocity,
-                team: 0,
-                player_id: player.id,
-                goalkeeper: player.id == 0,
-                controlled: player.id == self.match_state.controlled_player,
-                catalog_index: None,
+            .extend(self.match_state.home.iter().map(|player| {
+                PlayerFrame {
+                    position: player.position,
+                    velocity: player.velocity,
+                    team: 0,
+                    player_id: player.id,
+                    goalkeeper: player.id == 0,
+                    controlled: player.id == self.match_state.controlled_player,
+                    kick_time: active_kick
+                        .filter(|kick| kick.player_id == player.id)
+                        .map(|kick| kick.elapsed_seconds),
+                    catalog_index: None,
+                }
             }));
         self.players
             .extend(self.match_state.away.iter().map(|player| PlayerFrame {
@@ -515,6 +522,7 @@ impl GameApp {
                 player_id: player.id,
                 goalkeeper: player.id == 0,
                 controlled: false,
+                kick_time: None,
                 catalog_index: None,
             }));
     }

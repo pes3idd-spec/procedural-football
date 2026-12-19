@@ -113,6 +113,12 @@ impl KickController {
         self.shoot_latched = input.shoot;
     }
 
+    pub(super) fn active_animation(&self) -> Option<(usize, f32)> {
+        self.playback
+            .as_ref()
+            .map(|playback| (playback.player_id, playback.cursor.elapsed() as f32))
+    }
+
     pub(super) fn hash_values(&self) -> [u64; 7] {
         let mut values = [0; 7];
         values[0] = u64::from(self.pass_latched);

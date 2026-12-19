@@ -388,4 +388,21 @@ mod tests {
         clip.keyframes[2].time = clip.keyframes[1].time;
         assert_eq!(clip.validate(), Err(AnimationError::InvalidClip));
     }
+
+    #[test]
+    fn kick_clip_samples_into_reusable_pose_buffer() {
+        let skeleton = realistic_player_skeleton();
+        let clip = short_kick_clip(&skeleton).expect("clip");
+        let expected = clip.sample(0.31).expect("allocating sample");
+        let mut reusable = skeleton.bind_pose();
+        clip.sample_into(0.31, &mut reusable)
+            .expect("sample into existing buffer");
+        assert_eq!(reusable.bones, expected.bones);
+
+        reusable.bones.pop();
+        assert_eq!(
+            clip.sample_into(0.31, &mut reusable),
+            Err(AnimationError::PoseSizeMismatch)
+        );
+    }
 }

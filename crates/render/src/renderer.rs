@@ -3,8 +3,9 @@ use std::{fs::File, path::Path};
 
 use crate::camera::FlyCamera;
 use anim::{
-    apply_two_bone_ik_pose, evaluate_global_transforms, locomotion_pose_into, Bone as AnimBone,
-    FootLockState, Pose, Skeleton, SkinningPalette, Transform, TwoBoneChain,
+    apply_two_bone_ik_pose, evaluate_global_transforms, locomotion_pose_into, short_kick_clip,
+    Bone as AnimBone, Clip, FootLockState, Pose, Skeleton, SkinningPalette, Transform,
+    TwoBoneChain,
 };
 use anyhow::{anyhow, Context, Result};
 use bytemuck::{Pod, Zeroable};
@@ -40,6 +41,8 @@ pub struct PlayerFrame {
     pub goalkeeper: bool,
     /// Add the controlled-player marker.
     pub controlled: bool,
+    /// Active authored kick clip time for this player, if any.
+    pub kick_time: Option<f32>,
     /// Optional generated catalog model index; `None` uses the team/keeper kit.
     pub catalog_index: Option<usize>,
 }
@@ -97,6 +100,7 @@ struct UiUniform {
 struct RiggedPlayer {
     generated: GeneratedPlayer,
     skeleton: Skeleton,
+    kick_clip: Clip,
     palette: SkinningPalette,
     pose: Pose,
     global_scratch: Vec<Mat4>,
@@ -130,6 +134,7 @@ impl RiggedPlayer {
             })
             .collect();
         let skeleton = Skeleton::new(bones)?;
+        let kick_clip = short_kick_clip(&skeleton)?;
         let palette = SkinningPalette::new(&skeleton)?;
         let pose = skeleton.bind_pose();
         let mut global_scratch = Vec::with_capacity(skeleton.bones.len());
@@ -169,6 +174,7 @@ impl RiggedPlayer {
         Ok(Self {
             generated,
             skeleton,
+            kick_clip,
             palette,
             pose,
             global_scratch,
@@ -230,6 +236,16 @@ impl RiggedPlayer {
         } else {
             foot_lock.reset();
         }
+        self.skin_current_pose()
+    }
+
+    fn update_kick(&mut self, time: f32, foot_lock: &mut FootLockState) -> Result<()> {
+        foot_lock.reset();
+        self.kick_clip.sample_into(time, &mut self.pose)?;
+        self.skin_current_pose()
+    }
+
+    fn skin_current_pose(&mut self) -> Result<()> {
         self.palette.update_pose(&self.skeleton, &self.pose)?;
         self.palette.skin_vertices(
             &self.bind_positions,
@@ -1201,7 +1217,11 @@ impl Renderer {
                 self.last_animated_player = Some(identity);
                 let phase = scene.time * (1.6 + speed * 0.38) * std::f32::consts::TAU;
                 let model = &mut self.player_models[model_index];
-                model.update_locomotion(speed, phase, transform, &mut self.foot_lock)?;
+                if let Some(kick_time) = player.kick_time {
+                    model.update_kick(kick_time, &mut self.foot_lock)?;
+                } else {
+                    model.update_locomotion(speed, phase, transform, &mut self.foot_lock)?;
+                }
                 append_skinned_mesh(
                     &model.generated.mesh,
                     &model.skinned_positions,
@@ -1592,5 +1612,25 @@ mod tests {
             .iter()
             .zip(bind_positions)
             .any(|(running, bind)| running.distance(bind) > 0.01));
+    }
+
+    #[test]
+    fn generated_player_kick_clip_deforms_vertices_with_finite_positions() {
+        let generated = modelgen::generate_player_model(&modelgen::PlayerAppearance::default())
+            .expect("generated player");
+        let mut player = RiggedPlayer::new(generated).expect("valid animation rig");
+        let bind_positions = player.bind_positions.clone();
+        player
+            .update_kick(0.42, &mut FootLockState::default())
+            .expect("authored mid-kick pose skinning");
+        assert!(player
+            .skinned_positions
+            .iter()
+            .all(|position| position.is_finite()));
+        assert!(player
+            .skinned_positions
+            .iter()
+            .zip(bind_positions)
+            .any(|(kicking, bind)| kicking.distance(bind) > 0.01));
     }
 }
