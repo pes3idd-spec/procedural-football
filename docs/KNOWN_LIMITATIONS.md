@@ -58,7 +58,7 @@ The published `v0.1.0` is a playable prototype and engineering foundation, not t
 ### Current M5 AI carrier dribble decision
 
 - A non-goalkeeper AI carrier keeps possession and advances toward goal while no active opponent is within 5.5 m in the pitch plane; at or inside that threshold it requests the existing event-timed pass. The existing shot zone takes priority, and an AI goalkeeper continues to request a pass instead of dribbling. Tests cover the unpressured carry, pressured pass at the authored contact event, goalkeeper distribution choice, and existing shot/pass targeting.
-- The pressure radius is an initial deterministic heuristic, not calibrated. It does not provide role-aware utility, dribble-lane evaluation, team formations, off-ball runs, tactical transition/pressing, or keeper save behavior. Linux gates passed locally; exact-head Windows CI is pending for this worktree slice. Screenshot probes and headless smoke do not establish visual or two-half interactive acceptance.
+- The pressure radius is an initial deterministic heuristic, not calibrated. It does not provide role-aware utility, dribble-lane evaluation, team formations, off-ball runs, tactical transition/pressing, or keeper save behavior. Linux gates passed locally; exact-head Windows x64 CI for code commit [`1ee1c96`](https://github.com/pes3idd-spec/procedural-football/commit/1ee1c96d91b89a210bcd2c59a6247d4293b939a1) passed in run [50553509430](https://github.com/pes3idd-spec/procedural-football/actions/runs/50553509430). Screenshot probes and headless smoke are pipeline evidence, not visual or two-half interactive acceptance.
 
 ### Current tackle and direct-free-kick slice
 
