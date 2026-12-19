@@ -112,6 +112,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Continue play for 120 fixed ticks (2 seconds) while the fouled side has a chance to establish possession. If it does so within the window, clear the pending foul; otherwise, opponent possession, a boundary exit before advantage materializes, or timer expiry awards the direct free kick at the stored foul spot. Hash the pending foul and timer, and clear them on goal/dead-ball transitions.
 - This bounded heuristic keeps advantage deterministic without prematurely adding an unverified referee presentation or a sprawling law model. It does not cover other foul types, contexts outside the attacking-progress threshold, cards, dismissals or stoppage time; these remain M5 work.
 
+### M5 first-caution booking
+
+- Treat a covered missed Home slide-tackle foul against an Away carrier as caution-worthy, whether it leads to advantage, a direct free kick or a penalty. Clean slide tackles and missed standing-tackle fouls do not receive this caution.
+- Record at most one yellow card per fouler for this heuristic during a match, with both the stable player booking flag/count and team totals included in the deterministic state hash.
+- Keep this as a narrow first-caution slice: second-yellow escalation, dismissals, straight red cards, other misconduct, Away AI tackle bookings and referee presentation remain open.
+
 ### M5 throw-in release profile
 
 - Keep the throw-in restart spot on the touchline after whole-ball exit; retain the existing countdown, nearest-taker selection and staging about 0.5 m inside the touchline. Home uses a fresh `R` edge after the countdown and Away releases automatically.

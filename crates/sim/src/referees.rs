@@ -54,7 +54,7 @@ impl Match {
                 self.win_tackle(tackler);
                 return true;
             }
-            self.award_missed_tackle_foul(tackler, carrier, self.ball.position, input);
+            self.award_missed_tackle_foul(tackler, carrier, self.ball.position, input, true);
             return true;
         }
 
@@ -62,7 +62,7 @@ impl Match {
             if ball_distance <= STANDING_TACKLE_REACH {
                 self.win_tackle(tackler);
             } else {
-                self.award_missed_tackle_foul(tackler, carrier, self.ball.position, input);
+                self.award_missed_tackle_foul(tackler, carrier, self.ball.position, input, false);
             }
             return true;
         }
@@ -91,13 +91,14 @@ impl Match {
         victim: Possession,
         position: Vec3,
         input: Input,
+        bookable_slide: bool,
     ) {
+        self.record_foul(fouler, bookable_slide);
         if self.inside_penalty_area(victim.side, position) {
-            self.award_penalty(fouler, victim, input);
+            self.award_penalty(victim, input);
         } else if position.x * self.attacking_sign(victim.side) >= self.settings.field_length * 0.1
             && self.possession == Some(victim)
         {
-            self.record_foul(fouler);
             self.last_touch = Some(victim);
             self.pending_advantage = Some(PendingAdvantage {
                 victim,
@@ -105,18 +106,11 @@ impl Match {
                 ticks_remaining: ADVANTAGE_DURATION_TICKS,
             });
         } else {
-            self.award_direct_free_kick(fouler, victim, position, input);
+            self.award_direct_free_kick(victim, position, input);
         }
     }
 
-    fn award_direct_free_kick(
-        &mut self,
-        fouler: Possession,
-        victim: Possession,
-        position: Vec3,
-        input: Input,
-    ) {
-        self.record_foul(fouler);
+    fn award_direct_free_kick(&mut self, victim: Possession, position: Vec3, input: Input) {
         self.last_touch = Some(victim);
         let field_x = self.settings.field_length * 0.5;
         let field_y = self.settings.field_width * 0.5;
@@ -133,8 +127,7 @@ impl Match {
         );
     }
 
-    fn award_penalty(&mut self, fouler: Possession, victim: Possession, input: Input) {
-        self.record_foul(fouler);
+    fn award_penalty(&mut self, victim: Possession, input: Input) {
         self.last_touch = Some(victim);
         let penalty_mark = self.settings.field_length * 0.5 - 11.0;
         let position = Vec3::new(
@@ -145,13 +138,52 @@ impl Match {
         self.start_dead_ball_restart(RestartKind::Penalty, victim.side, position, input);
     }
 
-    fn record_foul(&mut self, fouler: Possession) {
+    fn record_foul(&mut self, fouler: Possession, bookable_slide: bool) {
         match fouler.side {
             Side::Home => {
                 self.stats.home_fouls = self.stats.home_fouls.saturating_add(1);
             }
             Side::Away => {
                 self.stats.away_fouls = self.stats.away_fouls.saturating_add(1);
+            }
+        }
+        if !bookable_slide {
+            return;
+        }
+        let first_caution = match fouler.side {
+            Side::Home => self
+                .home
+                .iter_mut()
+                .find(|player| player.id == fouler.player_id)
+                .is_some_and(|player| {
+                    if player.yellow_cards == 0 {
+                        player.yellow_cards = 1;
+                        true
+                    } else {
+                        false
+                    }
+                }),
+            Side::Away => self
+                .away
+                .iter_mut()
+                .find(|player| player.id == fouler.player_id)
+                .is_some_and(|player| {
+                    if player.yellow_cards == 0 {
+                        player.yellow_cards = 1;
+                        true
+                    } else {
+                        false
+                    }
+                }),
+        };
+        if first_caution {
+            match fouler.side {
+                Side::Home => {
+                    self.stats.home_yellow_cards = self.stats.home_yellow_cards.saturating_add(1);
+                }
+                Side::Away => {
+                    self.stats.away_yellow_cards = self.stats.away_yellow_cards.saturating_add(1);
+                }
             }
         }
     }

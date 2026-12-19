@@ -162,6 +162,8 @@ pub struct Player {
     pub pace: u8,
     /// Remaining stamina, normalized to the inclusive range from 0 to 1.
     pub stamina: f32,
+    /// Whether this player has received the bounded missed-slide-tackle caution.
+    pub yellow_cards: u8,
     /// Whether this player is controlled by the user.
     pub human_controlled: bool,
 }
@@ -266,6 +268,10 @@ pub struct Statistics {
     pub home_fouls: u32,
     /// Fouls committed by Away.
     pub away_fouls: u32,
+    /// Home yellow cards for covered missed slide-tackle fouls.
+    pub home_yellow_cards: u32,
+    /// Away yellow cards for covered missed slide-tackle fouls.
+    pub away_yellow_cards: u32,
     /// Direct free kicks awarded after a foul.
     pub direct_free_kicks: u32,
     /// Penalty kicks awarded after a foul inside the penalty area.
@@ -426,6 +432,7 @@ impl Match {
                     home_position: point,
                     pace: ((id * 13 + side.index() * 7) % 101) as u8,
                     stamina: 1.0,
+                    yellow_cards: 0,
                     human_controlled: side == Side::Home && id == 9,
                 });
             }
@@ -1012,6 +1019,7 @@ impl Match {
             }
             add(&mut h, p.pace as u64);
             float(&mut h, p.stamina);
+            add(&mut h, p.yellow_cards as u64);
         }
         for x in [
             self.ball.position.x,
@@ -1061,6 +1069,8 @@ impl Match {
         add(&mut h, self.stats.indirect_free_kicks as u64);
         add(&mut h, self.stats.home_fouls as u64);
         add(&mut h, self.stats.away_fouls as u64);
+        add(&mut h, self.stats.home_yellow_cards as u64);
+        add(&mut h, self.stats.away_yellow_cards as u64);
         add(&mut h, self.stats.direct_free_kicks as u64);
         add(&mut h, self.stats.penalties as u64);
         add(&mut h, self.controlled_player as u64);

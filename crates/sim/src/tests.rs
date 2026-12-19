@@ -1822,7 +1822,34 @@ fn standing_tackle_wins_the_ball_when_both_carrier_and_ball_are_reachable() {
     assert_eq!(game.last_touch, Some(tackler));
     assert_eq!(game.stats.home_fouls, 0);
     assert_eq!(game.stats.direct_free_kicks, 0);
+    assert_eq!(game.stats.home_yellow_cards, 0);
+    assert_eq!(game.home[tackler.player_id].yellow_cards, 0);
     assert!(game.restart.is_none());
+}
+
+#[test]
+fn clean_slide_tackle_does_not_book_or_record_a_foul() {
+    let mut game = live_match(2112, quick()).expect("valid settings");
+    let tackler = Possession {
+        side: Side::Home,
+        player_id: 9,
+    };
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = tackler.player_id;
+    game.home[tackler.player_id].position = Vec3::ZERO;
+    game.away[carrier.player_id].position = Vec3::new(0.7, 0.0, 0.0);
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(0.12, 0.0, game.ball.radius);
+
+    assert!(game.resolve_tackle(false, true, Input::default()));
+
+    assert_eq!(game.possession, Some(tackler));
+    assert_eq!(game.stats.home_fouls, 0);
+    assert_eq!(game.stats.home_yellow_cards, 0);
+    assert_eq!(game.home[tackler.player_id].yellow_cards, 0);
 }
 
 #[test]
@@ -1857,6 +1884,8 @@ fn missed_standing_tackle_outside_penalty_area_awards_a_direct_free_kick() {
     assert_eq!(game.stats.home_fouls, 1);
     assert_eq!(game.stats.direct_free_kicks, 1);
     assert_eq!(game.stats.penalties, 0);
+    assert_eq!(game.stats.home_yellow_cards, 0);
+    assert_eq!(game.home[9].yellow_cards, 0);
     assert_eq!(game.state_hash(), twin.state_hash());
 }
 
@@ -2071,6 +2100,9 @@ fn late_slide_tackle_awards_a_direct_free_kick_and_stages_a_three_player_wall() 
     assert_eq!(restart.position, Vec3::new(-1.73, 0.0, game.ball.radius));
     assert_eq!(game.stats.home_fouls, 1);
     assert_eq!(game.stats.away_fouls, 0);
+    assert_eq!(game.home[9].yellow_cards, 1);
+    assert_eq!(game.stats.home_yellow_cards, 1);
+    assert_eq!(game.stats.away_yellow_cards, 0);
     assert_eq!(game.stats.direct_free_kicks, 1);
     assert_eq!(game.possession, None);
     assert_eq!(game.state_hash(), twin.state_hash());
@@ -2143,6 +2175,12 @@ fn direct_free_kick_releases_after_countdown_and_tackle_state_is_hashed() {
     assert_ne!(changed.state_hash(), game.state_hash());
     let mut changed = game.clone();
     changed.stats.home_fouls += 1;
+    assert_ne!(changed.state_hash(), game.state_hash());
+    let mut changed = game.clone();
+    changed.home[9].yellow_cards = 0;
+    assert_ne!(changed.state_hash(), game.state_hash());
+    let mut changed = game.clone();
+    changed.stats.home_yellow_cards = 0;
     assert_ne!(changed.state_hash(), game.state_hash());
 }
 
