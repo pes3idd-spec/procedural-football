@@ -254,6 +254,46 @@ impl Match {
         }
     }
 
+    fn pass_offside_candidates(&self, side: Side, passer_id: usize) -> u16 {
+        if !self.settings.offside_enabled {
+            return 0;
+        }
+        let attack_sign = self.attacking_sign(side);
+        let defenders = if side == Side::Home {
+            &self.away
+        } else {
+            &self.home
+        };
+        let mut last_defender = f32::NEG_INFINITY;
+        let mut second_last_defender = f32::NEG_INFINITY;
+        for defender in defenders {
+            let progress = defender.position.x * attack_sign;
+            if progress > last_defender {
+                second_last_defender = last_defender;
+                last_defender = progress;
+            } else if progress > second_last_defender {
+                second_last_defender = progress;
+            }
+        }
+        let offside_line = (self.ball.position.x * attack_sign).max(second_last_defender);
+        let attackers = if side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        let mut candidates = 0u16;
+        for attacker in attackers {
+            if attacker.id == passer_id || attacker.id >= u16::BITS as usize {
+                continue;
+            }
+            let progress = attacker.position.x * attack_sign;
+            if progress > 0.0 && progress > offside_line {
+                candidates |= 1u16 << attacker.id;
+            }
+        }
+        candidates
+    }
+
     pub(super) fn apply_kick(
         &mut self,
         side: Side,
@@ -284,6 +324,7 @@ impl Match {
         }
         self.last_touch = Some(owner);
         if action == KickAction::Shot {
+            self.offside_candidates = [0; 2];
             let goal = Vec3::new(
                 self.settings.field_length * 0.5 * self.attacking_sign(side),
                 0.0,
@@ -339,6 +380,8 @@ impl Match {
             self.ball.spin = Vec3::Z * input.movement.y.clamp(-1.0, 1.0) * 12.0;
             self.possession = None;
             self.pending_pass = Some(PassOrigin { side, player_id });
+            self.offside_candidates = [0; 2];
+            self.offside_candidates[side.index()] = self.pass_offside_candidates(side, player_id);
         }
     }
 }

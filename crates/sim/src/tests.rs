@@ -39,6 +39,63 @@ fn give_home_control(game: &mut Match) {
     game.ball.spin = Vec3::ZERO;
 }
 
+fn stage_pass_for_offside(
+    game: &mut Match,
+    side: Side,
+    receiver_progress: f32,
+    second_last_progress: f32,
+) -> Possession {
+    let attack_sign = game.attacking_sign(side);
+    let (attackers, defenders) = if side == Side::Home {
+        (&mut game.home, &mut game.away)
+    } else {
+        (&mut game.away, &mut game.home)
+    };
+    for player in attackers.iter_mut() {
+        player.position = Vec3::new(-20.0 * attack_sign, player.id as f32 * 2.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    for player in defenders.iter_mut() {
+        let progress = match player.id {
+            0 => second_last_progress + 5.0,
+            1 => second_last_progress,
+            _ => second_last_progress - 3.0,
+        };
+        player.position = Vec3::new(progress * attack_sign, player.id as f32 * 2.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    let passer = Possession { side, player_id: 9 };
+    let receiver = Possession { side, player_id: 6 };
+    let attackers = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    attackers[passer.player_id].position = Vec3::new(-5.0 * attack_sign, 0.0, 0.0);
+    attackers[receiver.player_id].position = Vec3::new(receiver_progress * attack_sign, 0.0, 0.0);
+    game.ball.position = Vec3::new(0.0, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(passer);
+    game.apply_kick(
+        side,
+        passer.player_id,
+        gameplay::KickAction::Pass,
+        Input::default(),
+    );
+    receiver
+}
+
+fn set_ball_for_receiver(game: &mut Match, receiver: Possession) {
+    let players = if receiver.side == Side::Home {
+        &game.home
+    } else {
+        &game.away
+    };
+    let position = players[receiver.player_id].position;
+    game.ball.position = position + Vec3::new(0.4, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+}
+
 fn kick_contact_steps(game: &Match) -> usize {
     let marker = game
         .kick_controller
@@ -499,7 +556,7 @@ fn pass_contact_starts_a_pending_pass_but_only_reception_increments_pass_stats()
     game.home[receiver].position = game.home[passer].position + Vec3::X * 2.0;
     game.ball.position = game.home[receiver].position + Vec3::X * 0.6 + Vec3::Z * game.ball.radius;
     game.ball.velocity = Vec3::ZERO;
-    game.resolve_player_ball_collisions();
+    game.resolve_player_ball_collisions(Input::default());
 
     assert_eq!(game.stats.home_passes, 1);
     assert_eq!(
@@ -510,6 +567,176 @@ fn pass_contact_starts_a_pending_pass_but_only_reception_increments_pass_stats()
         })
     );
     assert!(game.pending_pass.is_none());
+}
+
+#[test]
+fn offside_candidate_is_snapshotted_at_pass_and_called_only_on_reception() {
+    let mut game = live_match(1060, quick()).expect("valid settings");
+    let receiver = stage_pass_for_offside(&mut game, Side::Home, 12.0, 10.0);
+    let candidate_bit = 1u16 << receiver.player_id;
+    assert_ne!(
+        game.offside_candidates[Side::Home.index()] & candidate_bit,
+        0
+    );
+    assert!(game.restart.is_none());
+    assert_eq!(game.stats.home_offsides, 0);
+    assert_eq!(game.stats.indirect_free_kicks, 0);
+    let twin = game.clone();
+    assert_eq!(game.state_hash(), twin.state_hash());
+    let mut no_candidates = game.clone();
+    no_candidates.offside_candidates = [0; 2];
+    assert_ne!(game.state_hash(), no_candidates.state_hash());
+
+    set_ball_for_receiver(&mut game, receiver);
+    game.resolve_player_ball_collisions(Input::default());
+
+    let restart = game.restart.expect("offside indirect free-kick countdown");
+    assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(
+        restart.position,
+        game.home[receiver.player_id]
+            .position
+            .with_z(game.ball.radius)
+    );
+    assert_eq!(game.stats.home_offsides, 1);
+    assert_eq!(game.stats.away_offsides, 0);
+    assert_eq!(game.stats.indirect_free_kicks, 1);
+    assert_eq!(game.offside_candidates, [0; 2]);
+    assert!(game.pending_pass.is_none());
+}
+
+#[test]
+fn own_half_level_and_onside_receivers_are_not_flagged() {
+    for (seed, progress) in [(1061, 9.0), (1062, 10.0), (1063, -1.0)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let receiver = stage_pass_for_offside(&mut game, Side::Home, progress, 10.0);
+        assert_eq!(game.offside_candidates[Side::Home.index()], 0);
+        set_ball_for_receiver(&mut game, receiver);
+        game.resolve_player_ball_collisions(Input::default());
+        assert!(game.restart.is_none());
+        assert_eq!(game.possession, Some(receiver));
+        assert_eq!(game.stats.home_passes, 1);
+        assert_eq!(game.stats.home_offsides, 0);
+    }
+}
+
+#[test]
+fn opponent_control_cancels_offside_candidates_without_a_whistle() {
+    let mut game = live_match(1064, quick()).expect("valid settings");
+    let _receiver = stage_pass_for_offside(&mut game, Side::Home, 12.0, 10.0);
+    let interceptor = Possession {
+        side: Side::Away,
+        player_id: 2,
+    };
+    let position = game.away[interceptor.player_id].position;
+    game.ball.position = position + Vec3::new(0.4, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.resolve_player_ball_collisions(Input::default());
+
+    assert_eq!(game.possession, Some(interceptor));
+    assert_eq!(game.offside_candidates, [0; 2]);
+    assert!(game.restart.is_none());
+    assert_eq!(game.stats.home_offsides, 0);
+    assert_eq!(game.stats.home_passes, 0);
+}
+
+#[test]
+fn offside_uses_switched_attacking_direction_and_can_be_disabled() {
+    for (seed, side, switched_ends) in [
+        (1065, Side::Home, false),
+        (1066, Side::Away, false),
+        (1067, Side::Home, true),
+        (1068, Side::Away, true),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        let receiver = stage_pass_for_offside(&mut game, side, 12.0, 10.0);
+        assert_ne!(
+            game.offside_candidates[side.index()] & (1u16 << receiver.player_id),
+            0
+        );
+        set_ball_for_receiver(&mut game, receiver);
+        game.resolve_player_ball_collisions(Input::default());
+        match side {
+            Side::Home => assert_eq!(game.stats.home_offsides, 1),
+            Side::Away => assert_eq!(game.stats.away_offsides, 1),
+        }
+        assert_eq!(game.restart.unwrap().awarded_to, side.opponent());
+    }
+
+    let mut settings = quick();
+    settings.offside_enabled = false;
+    let mut disabled = live_match(1069, settings).expect("valid settings");
+    let receiver = stage_pass_for_offside(&mut disabled, Side::Home, 12.0, 10.0);
+    assert_eq!(disabled.offside_candidates[Side::Home.index()], 0);
+    set_ball_for_receiver(&mut disabled, receiver);
+    disabled.resolve_player_ball_collisions(Input::default());
+    assert!(disabled.restart.is_none());
+    assert_eq!(disabled.possession, Some(receiver));
+}
+
+#[test]
+fn offside_restart_pauses_clock_and_releases_deterministically() {
+    let mut game = live_match(
+        1067,
+        Settings {
+            half_seconds: 20.0,
+            ..quick()
+        },
+    )
+    .expect("valid settings");
+    game.half_time = 10.0;
+    let receiver = stage_pass_for_offside(&mut game, Side::Home, 12.0, 10.0);
+    let mut twin = game.clone();
+    set_ball_for_receiver(&mut game, receiver);
+    set_ball_for_receiver(&mut twin, receiver);
+    game.resolve_player_ball_collisions(Input::default());
+    twin.resolve_player_ball_collisions(Input::default());
+    assert_eq!(game.state_hash(), twin.state_hash());
+    let paused_clock = game.half_time;
+
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default())
+            .expect("count down indirect free kick");
+        twin.step(Input::default())
+            .expect("count down deterministic twin");
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert_eq!(game.half_time, paused_clock);
+        assert_eq!(game.stats.home_offsides, 1);
+    }
+    assert!(game.restart.is_none());
+    assert!(game.restart_release_pending());
+    assert_eq!(game.possession.map(|owner| owner.side), Some(Side::Away));
+    assert_eq!(game.stats.indirect_free_kicks, 1);
+
+    game.step(Input::default())
+        .expect("Away releases free kick");
+    twin.step(Input::default())
+        .expect("Away releases deterministic twin free kick");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(!game.restart_release_pending());
+    assert_eq!(game.possession, None);
+    assert!(game.ball.velocity.x * game.attacking_sign(Side::Away) > 0.0);
+    assert_eq!(game.half_time, paused_clock);
+}
+
+#[test]
+fn offside_candidate_touch_precedes_goal_scoring_on_the_boundary_tick() {
+    let mut game = live_match(1068, quick()).expect("valid settings");
+    let field_x = game.settings.field_length * 0.5;
+    let _receiver = stage_pass_for_offside(&mut game, Side::Home, field_x - 0.5, 10.0);
+    game.ball.position = Vec3::new(field_x + 0.04, 0.0, 0.5);
+    game.ball.velocity = Vec3::new(10.0, 0.0, 0.0);
+
+    game.step(Input::default())
+        .expect("offside candidate contacts the ball at the goal-line crossing");
+
+    assert_eq!(game.stats.goals, 0);
+    assert_eq!(game.stats.home_goals, 0);
+    assert_eq!(game.stats.home_offsides, 1);
+    assert_eq!(game.restart.unwrap().kind, RestartKind::IndirectFreeKick);
 }
 
 #[test]
@@ -1483,6 +1710,9 @@ fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
             }
             RestartKind::KickOff => panic!("goal-line exit cannot become a kick-off"),
             RestartKind::ThrowIn => panic!("goal-line exit cannot become a throw-in"),
+            RestartKind::IndirectFreeKick => {
+                panic!("goal-line exit cannot become an indirect free kick")
+            }
         }
     }
 }
@@ -1540,7 +1770,7 @@ fn physical_player_deflection_updates_last_touch() {
     game.ball.position = player_position + Vec3::new(0.45, 0.0, 0.1);
     game.ball.velocity = Vec3::new(-20.0, 0.0, 0.0);
 
-    game.resolve_player_ball_collisions();
+    game.resolve_player_ball_collisions(Input::default());
 
     assert_eq!(
         game.last_touch,

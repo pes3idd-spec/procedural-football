@@ -1,6 +1,6 @@
 //! Ball control, receiving, dribbling attachment, and player contact resolution.
 
-use super::{Match, Possession, Side};
+use super::{Input, Match, Possession, Side};
 use glam::Vec3;
 
 const CONTROL_RADIUS: f32 = 0.92;
@@ -35,7 +35,7 @@ impl Match {
         self.ball.spin *= 0.55;
     }
 
-    pub(super) fn resolve_player_ball_collisions(&mut self) {
+    pub(super) fn resolve_player_ball_collisions(&mut self, input: Input) {
         if self.possession.is_some() {
             self.sync_possession_ball();
             if self.possession.is_some() {
@@ -80,7 +80,7 @@ impl Match {
                 })
                 .map(|(_, owner)| owner);
             if let Some(receiver) = receiver {
-                self.set_possession(receiver);
+                self.set_possession(receiver, input);
                 self.sync_possession_ball();
                 return;
             }
@@ -92,10 +92,16 @@ impl Match {
             let minimum = self.ball.radius + 0.42;
             if distance < minimum && distance > 1.0e-5 && self.ball.position.z < 1.6 {
                 let normal = offset / distance;
-                self.last_touch = Some(Possession {
+                let touch = Possession {
                     side: player.side,
                     player_id: player.id,
-                });
+                };
+                self.last_touch = Some(touch);
+                if self.is_offside_candidate(touch) {
+                    self.call_offside(touch, player.position, input);
+                    return;
+                }
+                self.offside_candidates = [0; 2];
                 self.ball.position = player.position + normal * minimum;
                 let inward = self.ball.velocity.dot(normal);
                 if inward < 0.0 {
@@ -106,7 +112,20 @@ impl Match {
         self.ball.position.z = self.ball.position.z.max(self.ball.radius);
     }
 
-    fn set_possession(&mut self, owner: Possession) {
+    fn set_possession(&mut self, owner: Possession, input: Input) {
+        if self.is_offside_candidate(owner) {
+            let position = match owner.side {
+                Side::Home => &self.home,
+                Side::Away => &self.away,
+            }
+            .iter()
+            .find(|player| player.id == owner.player_id)
+            .map(|player| player.position)
+            .unwrap_or(self.ball.position);
+            self.call_offside(owner, position, input);
+            return;
+        }
+        self.offside_candidates = [0; 2];
         if let Some(pass) = self.pending_pass.take() {
             if pass.side == owner.side && pass.player_id != owner.player_id {
                 match pass.side {
@@ -123,5 +142,40 @@ impl Match {
         self.possession = Some(owner);
         self.ball.velocity *= 0.18;
         self.ball.spin *= 0.35;
+    }
+
+    pub(super) fn call_offside_at_boundary(&mut self, crossing: Vec3, input: Input) -> bool {
+        let candidate = self
+            .home
+            .iter()
+            .chain(self.away.iter())
+            .filter_map(|player| {
+                let owner = Possession {
+                    side: player.side,
+                    player_id: player.id,
+                };
+                if !self.is_offside_candidate(owner) {
+                    return None;
+                }
+                let distance = player.position.distance(crossing);
+                let relative_speed = (self.ball.velocity - player.velocity).length();
+                let can_control = crossing.z <= CONTROL_HEIGHT
+                    && distance <= CONTROL_RADIUS
+                    && relative_speed <= MAX_CONTROL_RELATIVE_SPEED;
+                let physical_contact = crossing.z < 1.6 && distance <= self.ball.radius + 0.42;
+                (can_control || physical_contact).then_some((distance, owner, player.position))
+            })
+            .min_by(|(distance_a, owner_a, _), (distance_b, owner_b, _)| {
+                distance_a
+                    .total_cmp(distance_b)
+                    .then_with(|| owner_a.side.index().cmp(&owner_b.side.index()))
+                    .then_with(|| owner_a.player_id.cmp(&owner_b.player_id))
+            });
+        if let Some((_, owner, position)) = candidate {
+            self.call_offside(owner, position, input);
+            true
+        } else {
+            false
+        }
     }
 }

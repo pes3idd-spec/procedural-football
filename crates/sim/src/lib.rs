@@ -74,6 +74,8 @@ pub enum RestartKind {
     Corner,
     /// Goal kick awarded after an attacker last touched a goal-line exit.
     GoalKick,
+    /// Indirect free kick awarded after a basic offside offense.
+    IndirectFreeKick,
 }
 
 /// Current restart award and the remaining deterministic dead-ball countdown.
@@ -112,6 +114,8 @@ pub struct Settings {
     pub half_seconds: f32,
     /// Maximum number of simulation steps to play.
     pub max_steps: u64,
+    /// Whether passes use the basic offside-position rule.
+    pub offside_enabled: bool,
 }
 
 impl Default for Settings {
@@ -124,6 +128,7 @@ impl Default for Settings {
             fixed_dt: 1.0 / 120.0,
             half_seconds: DEFAULT_HALF_SECONDS,
             max_steps: 2_000_000,
+            offside_enabled: true,
         }
     }
 }
@@ -191,7 +196,7 @@ pub struct Input {
     pub pass: bool,
     /// Rising edge requests a shot; the authored `ball_contact` event applies it.
     pub shoot: bool,
-    /// Rising edge releases a pending throw-in, corner or goal kick.
+    /// Rising edge releases a pending set piece or indirect free kick.
     pub restart_release: bool,
     /// Move faster while held.
     pub sprint: bool,
@@ -235,6 +240,12 @@ pub struct Statistics {
     pub corners: u32,
     /// Goal kicks awarded after attacker-last-touch goal-line exits.
     pub goal_kicks: u32,
+    /// Home offside offenses called.
+    pub home_offsides: u32,
+    /// Away offside offenses called.
+    pub away_offsides: u32,
+    /// Indirect free kicks awarded after an offside offense.
+    pub indirect_free_kicks: u32,
 }
 
 /// Errors returned for invalid match configuration or stepping.
@@ -339,6 +350,7 @@ pub struct Match {
     switch_latched: bool,
     goal_pause: u16,
     pending_pass: Option<PassOrigin>,
+    offside_candidates: [u16; 2],
     kick_controller: gameplay::KickController,
 }
 
@@ -419,6 +431,7 @@ impl Match {
             switch_latched: false,
             goal_pause: 0,
             pending_pass: None,
+            offside_candidates: [0; 2],
             kick_controller,
         };
         game.start_kickoff(Side::Home, Input::default());
@@ -503,6 +516,16 @@ impl Match {
             }
         };
 
+        self.start_dead_ball_restart(kind, awarded_to, position, input);
+    }
+
+    fn start_dead_ball_restart(
+        &mut self,
+        kind: RestartKind,
+        awarded_to: Side,
+        position: Vec3,
+        input: Input,
+    ) {
         match kind {
             RestartKind::KickOff => {}
             RestartKind::ThrowIn => {
@@ -514,9 +537,13 @@ impl Match {
             RestartKind::GoalKick => {
                 self.stats.goal_kicks = self.stats.goal_kicks.saturating_add(1);
             }
+            RestartKind::IndirectFreeKick => {
+                self.stats.indirect_free_kicks = self.stats.indirect_free_kicks.saturating_add(1);
+            }
         }
         self.possession = None;
         self.pending_pass = None;
+        self.offside_candidates = [0; 2];
         self.pending_restart = None;
         self.ball.position = position;
         self.ball.velocity = Vec3::ZERO;
@@ -528,6 +555,38 @@ impl Match {
             ticks_remaining: RESTART_PAUSE_TICKS,
         });
         self.kick_controller.cancel_for_dead_ball(input);
+    }
+
+    fn is_offside_candidate(&self, player: Possession) -> bool {
+        if player.player_id >= u16::BITS as usize {
+            return false;
+        }
+        self.offside_candidates[player.side.index()] & (1u16 << player.player_id) != 0
+    }
+
+    fn call_offside(&mut self, player: Possession, position: Vec3, input: Input) {
+        match player.side {
+            Side::Home => {
+                self.stats.home_offsides = self.stats.home_offsides.saturating_add(1);
+            }
+            Side::Away => {
+                self.stats.away_offsides = self.stats.away_offsides.saturating_add(1);
+            }
+        }
+        self.last_touch = Some(player);
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let restart_position = Vec3::new(
+            position.x.clamp(-field_x + 0.5, field_x - 0.5),
+            position.y.clamp(-field_y + 0.5, field_y - 0.5),
+            self.ball.radius,
+        );
+        self.start_dead_ball_restart(
+            RestartKind::IndirectFreeKick,
+            player.side.opponent(),
+            restart_position,
+            input,
+        );
     }
 
     fn start_kickoff(&mut self, side: Side, input: Input) {
@@ -565,6 +624,7 @@ impl Match {
         self.possession = None;
         self.last_touch = None;
         self.pending_pass = None;
+        self.offside_candidates = [0; 2];
         self.pending_restart = None;
         self.pending_kickoff = None;
         self.goal_pause = 0;
@@ -639,6 +699,7 @@ impl Match {
         self.possession = None;
         self.last_touch = None;
         self.pending_pass = None;
+        self.offside_candidates = [0; 2];
         self.goal_pause = 0;
         self.restart = None;
         self.phase = MatchPhase::SecondHalf;
@@ -777,13 +838,20 @@ impl Match {
         let previous_ball_position = self.ball.position;
         let boundary_exit = self.update_ball(dt, previous_ball_position);
         if let Some(exit) = boundary_exit {
+            let crossing = match exit {
+                physics::BoundaryExit::Touchline { crossing, .. }
+                | physics::BoundaryExit::GoalLine { crossing, .. } => crossing,
+            };
+            if self.call_offside_at_boundary(crossing, input) {
+                return Ok(());
+            }
             self.detect_goal(previous_ball_position);
             if self.goal_pause == 0 {
                 self.start_restart(exit, input);
             }
             return Ok(());
         }
-        self.resolve_player_ball_collisions();
+        self.resolve_player_ball_collisions(input);
         self.detect_goal(previous_ball_position);
         Ok(())
     }
@@ -801,6 +869,7 @@ impl Match {
         add(&mut h, self.steps);
         add(&mut h, self.phase as u64);
         add(&mut h, u64::from(self.switched_ends));
+        add(&mut h, u64::from(self.settings.offside_enabled));
         add(&mut h, u64::from(self.goal_pause));
         add(
             &mut h,
@@ -818,6 +887,7 @@ impl Match {
                         RestartKind::ThrowIn => 1,
                         RestartKind::Corner => 2,
                         RestartKind::GoalKick => 3,
+                        RestartKind::IndirectFreeKick => 5,
                     },
                 );
                 add(&mut h, restart.awarded_to.index() as u64);
@@ -880,6 +950,8 @@ impl Match {
         } else {
             add(&mut h, 0);
         }
+        add(&mut h, self.offside_candidates[0] as u64);
+        add(&mut h, self.offside_candidates[1] as u64);
         for net in &self.nets {
             for value in net.state_values() {
                 float(&mut h, value);
@@ -894,6 +966,9 @@ impl Match {
         add(&mut h, self.stats.throw_ins as u64);
         add(&mut h, self.stats.corners as u64);
         add(&mut h, self.stats.goal_kicks as u64);
+        add(&mut h, self.stats.home_offsides as u64);
+        add(&mut h, self.stats.away_offsides as u64);
+        add(&mut h, self.stats.indirect_free_kicks as u64);
         add(&mut h, self.controlled_player as u64);
         for value in self.kick_controller.hash_values() {
             add(&mut h, value);

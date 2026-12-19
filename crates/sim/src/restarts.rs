@@ -43,6 +43,12 @@ impl Match {
                         .normalize();
                 (restart.position, direction, 24.0, 6.0)
             }
+            RestartKind::IndirectFreeKick => {
+                let direction =
+                    Vec3::new(attack_sign, input.movement.y.clamp(-1.0, 1.0) * 0.25, 0.0)
+                        .normalize();
+                (restart.position, direction, 11.0, 0.25)
+            }
             RestartKind::KickOff => return,
         };
 

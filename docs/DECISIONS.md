@@ -87,6 +87,13 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Track the scoring side during the 60-tick goal pause, pause the half clock for that celebration, then run the existing kickoff setup/countdown for the team that conceded. Reset player positions from formation anchors and hash the pending kickoff side so the transition is deterministic in either half. This closes the goal-to-kickoff handoff only; stoppage time, celebration/replay flow and the rest of the referee rules remain open.
 
+### M5 basic offside-to-indirect-free-kick slice
+
+- At the authored `ball_contact` event for a pass, snapshot eligible attackers in the attacking half who are strictly ahead of both the ball and the second-last opponent, using the current attacking direction. A player level with the line or in their own half is onside. Store the candidates as stable side-indexed roster bitmasks; hash the masks and the default-enabled `Settings::offside_enabled` switch.
+- Do not stop play merely because a player is in an offside position. Call the offense only when a candidate receives or physically touches the ball; a non-candidate possession or other player touch ends that candidate window. Check the crossing point before goal/restart handling on a boundary tick so a candidate touch cannot be scored first.
+- Award an indirect free kick to the defending side at the candidate's clamped position, use the existing 60-tick paused-clock restart and taker assignment, then release with a bounded forward-capable launch. Home still needs a fresh `R` press; Away releases on its next step. The pass candidates, toggle, restart, and counters are represented in deterministic match hashing.
+- This is an intentionally narrow playable rule, not complete offside law: screening/interference, rebounds and deliberate-save nuances, referee animation/toasts, player tactical avoidance, and an in-game toggle remain open. Direct free-kick walls, penalties, fouls, advantage, cards and stoppage time are still separate M5 gaps.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
