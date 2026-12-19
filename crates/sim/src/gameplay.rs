@@ -1,6 +1,6 @@
 //! Player movement, keyboard kick behavior, formation data, and simple team steering.
 
-use super::{Input, Match, Player, Side};
+use super::{Input, Match, PassOrigin, Player, Side};
 use glam::Vec3;
 
 impl Match {
@@ -12,21 +12,20 @@ impl Match {
         let dt = self.settings.fixed_dt;
         for (team_side, team) in [(Side::Home, &mut self.home), (Side::Away, &mut self.away)] {
             for player in team.iter_mut() {
-                let target = if team_side == Side::Home && player.id == controlled {
+                let desired = if team_side == Side::Home && player.id == controlled {
                     let mut move_dir = Vec3::new(input.movement.x, input.movement.y, 0.0);
                     if move_dir.length_squared() > 1.0 {
                         move_dir = move_dir.normalize();
                     }
-                    player.position
-                        + move_dir * player.speed * if input.sprint { 1.45 } else { 1.0 } * dt
+                    move_dir * player.speed * if input.sprint { 1.45 } else { 1.0 }
                 } else {
-                    ai_target(player, ball_pos, length)
-                };
-                let delta = target - player.position;
-                let desired = if delta.length() > 0.15 {
-                    delta.normalize() * player.speed
-                } else {
-                    Vec3::ZERO
+                    let target = ai_target(player, ball_pos, length);
+                    let delta = target - player.position;
+                    if delta.length() > 0.15 {
+                        delta.normalize() * player.speed
+                    } else {
+                        Vec3::ZERO
+                    }
                 };
                 player.velocity = player.velocity.lerp(desired, (8.0 * dt).clamp(0.0, 1.0));
                 player.position += player.velocity * dt;
@@ -47,8 +46,14 @@ impl Match {
         let idx = self
             .controlled_player
             .min(self.home.len().saturating_sub(1));
-        let player = &self.home[idx];
-        if player.position.distance(self.ball.position) > 2.2 || self.ball.position.z > 1.6 {
+        let player_position = self.home[idx].position;
+        let owns_ball = self
+            .possession
+            .is_some_and(|owner| owner.side == Side::Home && owner.player_id == self.home[idx].id);
+        let close_control = self.possession.is_none()
+            && player_position.distance(self.ball.position) <= 0.95
+            && self.ball.position.z <= 0.75;
+        if !owns_ball && !close_control {
             return;
         }
         if input.shoot {
@@ -58,6 +63,8 @@ impl Match {
             let direction = Vec3::new(aim.x, aim.y + spread, aim.z.max(0.04)).normalize();
             self.ball.velocity = direction * 24.0;
             self.ball.spin = Vec3::Z * input.movement.y.clamp(-1.0, 1.0) * 22.0;
+            self.possession = None;
+            self.pending_pass = None;
             self.stats.home_shots = self.stats.home_shots.saturating_add(1);
         } else if input.pass {
             let receiver = self
@@ -65,17 +72,33 @@ impl Match {
                 .iter()
                 .filter(|candidate| candidate.id != idx)
                 .min_by(|a, b| {
-                    let distance_a = (a.position - player.position).length();
-                    let distance_b = (b.position - player.position).length();
+                    let distance_a = (a.position - player_position).length_squared();
+                    let distance_b = (b.position - player_position).length_squared();
                     distance_a.total_cmp(&distance_b)
                 });
-            let direction = receiver
-                .map(|receiver| (receiver.position - player.position).normalize_or_zero())
-                .filter(|vector| vector.length_squared() > 0.0)
-                .unwrap_or(Vec3::X);
-            self.ball.velocity = direction * 13.0 + Vec3::Z * 1.8;
+            let target = receiver
+                .map(|receiver| {
+                    let flight_time = (receiver.position - self.ball.position).length() / 11.0;
+                    receiver.position + receiver.velocity * flight_time.clamp(0.0, 0.8) * 0.5
+                })
+                .unwrap_or(player_position + Vec3::X);
+            let planar = Vec3::new(
+                target.x - self.ball.position.x,
+                target.y - self.ball.position.y,
+                0.0,
+            );
+            let direction = if planar.length_squared() > 1.0e-6 {
+                planar.normalize()
+            } else {
+                Vec3::X
+            };
+            self.ball.velocity = direction * 11.0 + Vec3::Z * 0.45;
             self.ball.spin = Vec3::Z * input.movement.y.clamp(-1.0, 1.0) * 12.0;
-            self.stats.home_passes = self.stats.home_passes.saturating_add(1);
+            self.possession = None;
+            self.pending_pass = Some(PassOrigin {
+                side: Side::Home,
+                player_id: self.home[idx].id,
+            });
         }
     }
 }

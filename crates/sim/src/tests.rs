@@ -137,6 +137,10 @@ fn kick_uses_lateral_input_to_set_spin() {
     let mut game = Match::new(104, quick()).expect("valid settings");
     let player_position = game.home[game.controlled_player].position;
     game.ball.position = player_position + Vec3::new(0.5, 0.0, 0.11);
+    game.possession = Some(Possession {
+        side: Side::Home,
+        player_id: game.home[game.controlled_player].id,
+    });
 
     game.apply_kick(Input {
         movement: Vec3::new(0.0, 2.0, 0.0),
@@ -145,6 +149,97 @@ fn kick_uses_lateral_input_to_set_spin() {
     });
 
     assert_eq!(game.ball.spin, Vec3::Z * 22.0);
+}
+
+#[test]
+fn controlled_player_receives_and_dribbles_the_ball() {
+    let mut game = Match::new(105, quick()).expect("valid settings");
+    let owner = game.controlled_player;
+    let player_position = game.home[owner].position;
+    game.ball.position = player_position + Vec3::new(0.65, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.step(Input::default()).expect("receive slow ball");
+    assert_eq!(
+        game.possession,
+        Some(Possession {
+            side: Side::Home,
+            player_id: owner
+        })
+    );
+    let before_dribble = game.ball.position;
+    let player_before_dribble = game.home[owner].position;
+
+    game.step(Input {
+        movement: Vec3::X,
+        ..Input::default()
+    })
+    .expect("dribble forward");
+
+    assert!(game.ball.position.x > before_dribble.x);
+    assert!(game.home[owner].position.x > player_before_dribble.x);
+    assert!(game.ball.position.distance(game.home[owner].position) < 0.8);
+}
+
+#[test]
+fn teammate_receiving_completes_a_pending_pass() {
+    let mut game = Match::new(106, quick()).expect("valid settings");
+    let passer = game.controlled_player;
+    let receiver = 6;
+    game.home[passer].position = Vec3::ZERO;
+    game.home[receiver].position = Vec3::new(3.0, 0.0, 0.0);
+    game.ball.position = Vec3::new(0.58, 0.0, game.ball.radius);
+    game.possession = Some(Possession {
+        side: Side::Home,
+        player_id: passer,
+    });
+
+    game.apply_kick(Input {
+        pass: true,
+        ..Input::default()
+    });
+    assert!(game.possession.is_none());
+    assert_eq!(game.stats.home_passes, 0);
+    assert!(game.pending_pass.is_some());
+
+    game.ball.position = game.home[receiver].position + Vec3::new(0.6, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.resolve_player_ball_collisions();
+
+    assert_eq!(
+        game.possession,
+        Some(Possession {
+            side: Side::Home,
+            player_id: receiver
+        })
+    );
+    assert_eq!(game.stats.home_passes, 1);
+    assert!(game.pending_pass.is_none());
+}
+
+#[test]
+fn valid_goal_triggers_a_damped_net_ripple() {
+    let mut game = Match::new(107, quick()).expect("valid settings");
+    let goal_plane = game.settings.field_length * 0.5 + game.ball.radius;
+    game.ball.position = Vec3::new(goal_plane + 0.2, 0.0, 1.0);
+    game.ball.velocity = Vec3::new(16.0, 0.0, 0.0);
+
+    game.detect_goal(Vec3::new(goal_plane - 0.2, 0.0, 1.0));
+
+    assert_eq!(game.stats.home_goals, 1);
+    assert!(game.nets[0].energy() > 0.0);
+    game.nets[0].step(game.settings.fixed_dt);
+    let peak = game.nets[0]
+        .displacements()
+        .iter()
+        .flatten()
+        .fold(0.0_f32, |maximum, value| maximum.max(value.abs()));
+    assert!(peak > 0.0);
+    let energy_after_displacement = game.nets[0].energy();
+    for _ in 0..240 {
+        game.nets[0].step(game.settings.fixed_dt);
+    }
+    assert!(game.nets[0].energy() < energy_after_displacement);
 }
 
 #[test]

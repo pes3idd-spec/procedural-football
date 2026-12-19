@@ -1,0 +1,122 @@
+//! Ball control, receiving, dribbling attachment, and player contact resolution.
+
+use super::{Match, Possession, Side};
+use glam::Vec3;
+
+const CONTROL_RADIUS: f32 = 0.92;
+const CONTROL_HEIGHT: f32 = 0.72;
+const MAX_CONTROL_RELATIVE_SPEED: f32 = 12.5;
+const DRIBBLE_OFFSET: f32 = 0.58;
+
+impl Match {
+    pub(super) fn sync_possession_ball(&mut self) {
+        let Some(owner) = self.possession else {
+            return;
+        };
+        let player_state = match owner.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        }
+        .iter()
+        .find(|player| player.id == owner.player_id)
+        .map(|player| (player.position, player.velocity));
+        let Some((position, velocity)) = player_state else {
+            self.possession = None;
+            return;
+        };
+        let planar_velocity = Vec3::new(velocity.x, velocity.y, 0.0);
+        let direction = if planar_velocity.length_squared() > 0.04 {
+            planar_velocity.normalize()
+        } else {
+            Vec3::new(owner.side.sign(), 0.0, 0.0)
+        };
+        self.ball.position = position + direction * DRIBBLE_OFFSET + Vec3::Z * self.ball.radius;
+        self.ball.velocity = planar_velocity * 0.55;
+        self.ball.spin *= 0.55;
+    }
+
+    pub(super) fn resolve_player_ball_collisions(&mut self) {
+        if self.possession.is_some() {
+            self.sync_possession_ball();
+            if self.possession.is_some() {
+                return;
+            }
+        }
+
+        if self.ball.position.z <= CONTROL_HEIGHT {
+            let ball_position = self.ball.position;
+            let ball_velocity = self.ball.velocity;
+            let pass_origin = self.pending_pass;
+            let receiver = self
+                .home
+                .iter()
+                .chain(self.away.iter())
+                .filter_map(|player| {
+                    let offset = ball_position - player.position;
+                    let distance = offset.length();
+                    let relative_speed = (ball_velocity - player.velocity).length();
+                    let is_recent_passer = pass_origin.is_some_and(|pass| {
+                        pass.side == player.side && pass.player_id == player.id && distance < 1.5
+                    });
+                    if distance > CONTROL_RADIUS
+                        || relative_speed > MAX_CONTROL_RELATIVE_SPEED
+                        || is_recent_passer
+                    {
+                        return None;
+                    }
+                    Some((
+                        distance,
+                        Possession {
+                            side: player.side,
+                            player_id: player.id,
+                        },
+                    ))
+                })
+                .min_by(|(distance_a, owner_a), (distance_b, owner_b)| {
+                    distance_a
+                        .total_cmp(distance_b)
+                        .then_with(|| owner_a.side.index().cmp(&owner_b.side.index()))
+                        .then_with(|| owner_a.player_id.cmp(&owner_b.player_id))
+                })
+                .map(|(_, owner)| owner);
+            if let Some(receiver) = receiver {
+                self.set_possession(receiver);
+                self.sync_possession_ball();
+                return;
+            }
+        }
+
+        for player in self.home.iter().chain(self.away.iter()) {
+            let offset = self.ball.position - player.position;
+            let distance = offset.length();
+            let minimum = self.ball.radius + 0.42;
+            if distance < minimum && distance > 1.0e-5 && self.ball.position.z < 1.6 {
+                let normal = offset / distance;
+                self.ball.position = player.position + normal * minimum;
+                let inward = self.ball.velocity.dot(normal);
+                if inward < 0.0 {
+                    self.ball.velocity -= normal * (1.35 * inward);
+                }
+            }
+        }
+        self.ball.position.z = self.ball.position.z.max(self.ball.radius);
+    }
+
+    fn set_possession(&mut self, owner: Possession) {
+        if let Some(pass) = self.pending_pass.take() {
+            if pass.side == owner.side && pass.player_id != owner.player_id {
+                match pass.side {
+                    Side::Home => {
+                        self.stats.home_passes = self.stats.home_passes.saturating_add(1);
+                    }
+                    Side::Away => {
+                        self.stats.away_passes = self.stats.away_passes.saturating_add(1);
+                    }
+                }
+            }
+        }
+        self.possession = Some(owner);
+        self.ball.velocity *= 0.18;
+        self.ball.spin *= 0.35;
+    }
+}
