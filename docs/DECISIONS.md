@@ -84,7 +84,8 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 ### M5 limited AI kick-decision slice
 
-- When possession belongs to a non-human player, reuse the authored short-kick controller and apply the pass/shot only at `ball_contact`. Choose a shot for a non-goalkeeper within 22 m of the attacking goal and within 16 m of the pitch center; otherwise pass toward the nearest teammate. Track the correct team statistics and carry side identity through the active kick animation so both teams can render it. This makes the basic AI capable of moving and releasing the ball, but is not utility AI: pass lanes, pressure, dribble/clear choices, off-ball runs, difficulty and tactical team behavior remain out of scope.
+- When possession belongs to a non-human player, reuse the authored short-kick controller and apply the pass/shot only at `ball_contact`. Choose a shot for a non-goalkeeper within 22 m of the attacking goal and within 16 m of the pitch center; otherwise choose an active, onside teammate as the pass receiver. Track the correct team statistics and carry side identity through the active kick animation so both teams can render it. This remains a narrow deterministic kick-decision rule, not utility AI: pressure-aware choice, dribble/clear decisions, off-ball runs, difficulty and tactical team behavior remain out of scope.
+- Rank AI pass candidates by pass-lane clearance (weight 3), receiver space at arrival (weight 2), proximity to a preferred 15 m range, and forward progress. Estimate arrival using half the flight time capped at 0.8 s; break equal scores by stable roster ID. Keep human-controlled Home passing on its established nearest-teammate target behavior so the AI improvement does not change player-directed controls. These are deterministic heuristic weights, not balance-calibrated values.
 
 ### M5 restart control handoff
 
