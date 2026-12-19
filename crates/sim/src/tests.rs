@@ -307,6 +307,7 @@ fn away_ai_pass_waits_for_ball_contact_and_records_its_origin() {
         player_id: 9,
     };
     game.away[9].position = Vec3::ZERO;
+    game.home[9].position = Vec3::new(4.0, 0.0, 0.0);
     game.possession = Some(owner);
     game.ball.position = Vec3::new(-0.58, 0.0, game.ball.radius);
     game.ball.velocity = Vec3::ZERO;
@@ -383,6 +384,7 @@ fn away_ai_pass_avoids_an_open_but_offside_receiver() {
         player.velocity = Vec3::ZERO;
     }
     game.home[0].position = Vec3::new(-18.0, 8.0, 0.0);
+    game.home[1].position = Vec3::new(-15.0, 1.0, 0.0);
     game.ball.position = Vec3::new(-15.0, 0.0, game.ball.radius);
     game.ball.velocity = Vec3::ZERO;
     game.possession = Some(owner);
@@ -397,6 +399,79 @@ fn away_ai_pass_avoids_an_open_but_offside_receiver() {
     assert_ne!(game.offside_candidates[Side::Away.index()] & (1 << 7), 0);
     assert!(game.ball.velocity.x < -1.0);
     assert!(game.ball.velocity.y > 1.0);
+}
+
+#[test]
+fn away_ai_dribbles_without_pressure_and_passes_when_closed_down() {
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    let mut unpressured = live_match(1249, quick()).expect("valid settings");
+    for player in &mut unpressured.home {
+        player.position = Vec3::new(20.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    unpressured.away[9].position = Vec3::new(-10.0, 0.0, 0.0);
+    unpressured.possession = Some(owner);
+    unpressured.ball.position = Vec3::new(-10.58, 0.0, unpressured.ball.radius);
+    unpressured.ball.velocity = Vec3::ZERO;
+    let starting_x = unpressured.away[9].position.x;
+
+    unpressured
+        .step(Input::default())
+        .expect("unpressured carrier dribbles");
+
+    assert_eq!(unpressured.possession, Some(owner));
+    assert!(unpressured.pending_pass.is_none());
+    assert_eq!(unpressured.active_kick_animation(), None);
+    assert!(unpressured.away[9].position.x < starting_x);
+    assert_eq!(
+        unpressured.ai_kick_action(Side::Away, 0),
+        Some(gameplay::KickAction::Pass),
+        "the AI goalkeeper should distribute rather than dribble"
+    );
+
+    let mut pressure_edge = live_match(1250, quick()).expect("valid settings");
+    for player in &mut pressure_edge.home {
+        player.position = Vec3::new(20.0, 30.0, 0.0);
+    }
+    pressure_edge.away[9].position = Vec3::new(-10.0, 0.0, 0.0);
+    pressure_edge.home[1].position = Vec3::new(-4.5, 0.0, 0.0);
+    assert_eq!(
+        pressure_edge.ai_kick_action(Side::Away, 9),
+        Some(gameplay::KickAction::Pass),
+        "pressure exactly at 5.5 m triggers a pass"
+    );
+    pressure_edge.home[1].position.x = -4.499;
+    assert_eq!(
+        pressure_edge.ai_kick_action(Side::Away, 9),
+        None,
+        "pressure just beyond 5.5 m leaves the carrier free to dribble"
+    );
+
+    let mut pressured = live_match(1251, quick()).expect("valid settings");
+    for player in &mut pressured.home {
+        player.position = Vec3::new(20.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    pressured.home[1].position = Vec3::new(-12.0, 0.0, 0.0);
+    pressured.away[9].position = Vec3::new(-10.0, 0.0, 0.0);
+    pressured.possession = Some(owner);
+    pressured.ball.position = Vec3::new(-10.58, 0.0, pressured.ball.radius);
+    pressured.ball.velocity = Vec3::ZERO;
+    let contact_steps = kick_contact_steps(&pressured);
+
+    for _ in 0..contact_steps {
+        pressured
+            .step(Input::default())
+            .expect("pressured carrier starts a pass");
+    }
+
+    assert!(pressured.ball.velocity.length() > 1.0);
+    assert!(pressured
+        .pending_pass
+        .is_some_and(|origin| origin.side == Side::Away && origin.player_id == owner.player_id));
 }
 
 #[test]

@@ -16,6 +16,7 @@ const AI_CHASE_DISTANCE: f32 = 22.0;
 const AI_SPRINT_DISTANCE: f32 = 2.0;
 const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
 const AI_PRIMARY_CHASE_RANGE: f32 = 19.0;
+const AI_PASS_PRESSURE_DISTANCE: f32 = 5.5;
 
 /// Pass or shot action stored for one short-kick playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,16 +272,37 @@ impl Match {
         owns_ball || close_control
     }
 
-    pub(super) fn ai_kick_action(&self, side: Side, player_id: usize) -> KickAction {
+    pub(super) fn ai_kick_action(&self, side: Side, player_id: usize) -> Option<KickAction> {
         let goal_x = self.settings.field_length * 0.5 * self.attacking_sign(side);
         let goal_distance = (goal_x - self.ball.position.x) * self.attacking_sign(side);
+        let opponents = if side == Side::Home {
+            &self.away
+        } else {
+            &self.home
+        };
+        let teams = if side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        let carrier = teams
+            .iter()
+            .find(|player| player.id == player_id && !player.sent_off)?;
+        let pressure_squared = AI_PASS_PRESSURE_DISTANCE * AI_PASS_PRESSURE_DISTANCE;
+        let under_pressure = opponents.iter().any(|opponent| {
+            !opponent.sent_off
+                && opponent.position.distance_squared(carrier.position) <= pressure_squared
+        });
+
         if player_id != 0
             && (0.0..=22.0).contains(&goal_distance)
             && self.ball.position.y.abs() <= 16.0
         {
-            KickAction::Shot
+            Some(KickAction::Shot)
+        } else if player_id == 0 || under_pressure {
+            Some(KickAction::Pass)
         } else {
-            KickAction::Pass
+            None
         }
     }
 

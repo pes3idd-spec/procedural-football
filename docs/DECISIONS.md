@@ -102,6 +102,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - During movement updates, assign at most one primary pursuer per defending team: the nearest eligible outfielder within a strict 19 m planar radius of the ball's ground projection. Exclude the goalkeeper, sent-off players, and the Home human-controlled player; resolve equal distances by stable roster ID. If the team has possession, assign no defensive pursuer. Keep the AI ball carrier on its existing target toward the attacking goal so separating the defensive chase role does not make an attacking carrier return to its formation anchor.
 - This is a deterministic pursuit allocation, not role-aware marking, pressing triggers, tactical transition logic, or a balance-calibrated team AI model. The 19 m threshold preserves the prior individual chase boundary while preventing multiple nearby teammates from pursuing the same ball.
 
+### M5 AI carrier dribble/pass decision
+
+- Prioritize the existing shot rule for an AI outfielder within 22 m of goal and within 16 m of the pitch center. Outside that shot zone, let a non-goalkeeper retain possession and continue toward the attacking goal when no active opponent is within 5.5 m; request the existing event-timed pass when an active opponent is at or inside that planar distance. Keep AI goalkeepers on the existing distribution path instead of dribbling.
+- This is a single deterministic pressure threshold, not utility AI. It does not score dribble lanes, body orientation, support runs, formations, tactical transitions, difficulty or passing options against the pressure state. The 5.5 m threshold is an initial playability choice, not calibrated balance data.
+
 ### M5 restart control handoff
 
 - When a restart countdown gives the nearest awarded-side player possession, stage that taker 0.58 m behind the restart spot along the team attack direction and clear its velocity; the normal possession sync then attaches the ball beside the taker on the first live step, subject to player pitch bounds. Also select that taker for human control if Home is awarded; keep the current Home selection when Away is awarded. This makes restart possession reachable without claiming a dedicated throw-in, corner or goal-kick release.

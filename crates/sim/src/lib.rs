@@ -940,14 +940,15 @@ impl Match {
             } else if let Some(owner) = ai_owner {
                 let action = self.ai_kick_action(owner.side, owner.player_id);
                 let kick_input = match action {
-                    gameplay::KickAction::Pass => Input {
+                    Some(gameplay::KickAction::Pass) => Input {
                         pass: true,
                         ..Input::default()
                     },
-                    gameplay::KickAction::Shot => Input {
+                    Some(gameplay::KickAction::Shot) => Input {
                         shoot: true,
                         ..Input::default()
                     },
+                    None => Input::default(),
                 };
                 (owner.side, owner.player_id, kick_input, true)
             } else {
