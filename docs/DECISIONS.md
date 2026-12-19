@@ -33,6 +33,9 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Hold ankle targets in world space during each stance interval and solve the leg with the existing analytic two-bone IK. Reset anchors when control switches players or movement stops. Current tests check target invariance and reachable IK, not the full gameplay under-2-cm slide criterion.
 - Keep the required authored move/keeper clip catalogue, complete transition/state machine, masked/additive layers, joint limits, kick-contact events and GPU skinning explicitly open; do not report M3 complete on this slice alone.
 - Group the three joint indices used by pose-level two-bone IK in a `TwoBoneChain` descriptor instead of suppressing strict Clippy's argument-count lint; the descriptor makes limb topology explicit at call sites.
+- Author one right-foot short kick directly against the generated 22-joint ordering, with degree-authored key rotations converted to quaternions and a `ball_contact` marker at 0.42 s. Keep it in `anim`; no M4 simulation or input path consumes the event yet.
+- Validate clip duration, strictly increasing keyframe times, transform finiteness and event bounds before cursor playback. Use an absolute f64 cursor and the open/closed crossing interval `(previous, next]`; loop markers are enumerated then stably ordered by absolute occurrence. Clamp non-looping clips at their end and reject backwards/non-finite advances and advances spanning over 100,000 durations to avoid unbounded work.
+- Treat this clip and event cursor as a focused M3 slice only. The authored catalogue, full state machine, cross-fades/layers, IK-to-ball contact integration, and gameplay use remain outstanding.
 
 ### M4 goal-frame physics slice
 
