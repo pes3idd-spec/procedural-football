@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use audio::{AudioEngine, Sound};
-use glam::Vec3;
-use render::{FrameScene, PlayerFrame, Renderer, SurfaceError};
+use glam::{Vec2, Vec3};
+use render::{FlyCamera, FrameScene, PlayerFrame, Renderer, SurfaceError};
 use serde::{Deserialize, Serialize};
 use sim::{Input, Match, MatchPhase, Settings};
 use ui::UiCanvas;
@@ -131,7 +131,7 @@ impl Cli {
                     cli.screenshot = Some(PathBuf::from(path));
                 }
                 "--help" | "-h" => {
-                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, Shift sprint, Tab switch, F11 fullscreen, F3 diagnostics.");
+                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, Shift sprint, Tab switch, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
                     std::process::exit(0);
                 }
                 other => return Err(anyhow!("unknown option: {other}; use --help")),
@@ -249,6 +249,8 @@ struct GameApp {
     audio: AudioEngine,
     window: Option<std::sync::Arc<Window>>,
     renderer: Option<Renderer>,
+    fly_camera: FlyCamera,
+    fly_mode: bool,
     players: Vec<PlayerFrame>,
     canvas: UiCanvas,
     pressed: HashSet<KeyCode>,
@@ -291,6 +293,8 @@ impl GameApp {
             audio: AudioEngine::new(),
             window: None,
             renderer: None,
+            fly_camera: FlyCamera::default(),
+            fly_mode: false,
             players: Vec::with_capacity(22),
             canvas: UiCanvas::new(1280, 720),
             pressed: HashSet::with_capacity(16),
@@ -323,6 +327,7 @@ impl GameApp {
         match code {
             KeyCode::Escape => self.paused = !self.paused,
             KeyCode::F3 => self.show_debug = !self.show_debug,
+            KeyCode::KeyC => self.fly_mode = !self.fly_mode,
             KeyCode::F11 => self.toggle_fullscreen(),
             KeyCode::KeyV => self.toggle_vsync(),
             KeyCode::KeyQ if self.paused => event_loop.exit(),
@@ -360,6 +365,7 @@ impl GameApp {
             .as_secs_f32()
             .clamp(0.0, 0.20);
         self.previous_frame = now;
+        self.update_fly_camera(wall_dt);
         self.frame_samples = self.frame_samples.saturating_add(1);
         let sample_elapsed = now.duration_since(self.last_fps_sample).as_secs_f32();
         if sample_elapsed >= 0.4 {
@@ -399,7 +405,56 @@ impl GameApp {
         self.just_pressed.clear();
     }
 
+    fn update_fly_camera(&mut self, dt: f32) {
+        if !self.fly_mode {
+            return;
+        }
+        let mut movement = Vec3::ZERO;
+        if self.pressed.contains(&KeyCode::KeyA) {
+            movement.x -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyD) {
+            movement.x += 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyQ) {
+            movement.y -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyE) {
+            movement.y += 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyS) {
+            movement.z -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::KeyW) {
+            movement.z += 1.0;
+        }
+        let mut look = Vec2::ZERO;
+        if self.pressed.contains(&KeyCode::ArrowLeft) {
+            look.x -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::ArrowRight) {
+            look.x += 1.0;
+        }
+        if self.pressed.contains(&KeyCode::ArrowDown) {
+            look.y -= 1.0;
+        }
+        if self.pressed.contains(&KeyCode::ArrowUp) {
+            look.y += 1.0;
+        }
+        let speed = if self.pressed.contains(&KeyCode::ShiftLeft)
+            || self.pressed.contains(&KeyCode::ShiftRight)
+        {
+            36.0
+        } else {
+            12.0
+        };
+        self.fly_camera.update(movement, look, dt, speed);
+    }
+
     fn collect_input(&self) -> Input {
+        if self.fly_mode {
+            return Input::default();
+        }
         let mut movement = Vec3::ZERO;
         if self.pressed.contains(&KeyCode::KeyW) || self.pressed.contains(&KeyCode::ArrowUp) {
             movement.x += 1.0;
@@ -497,13 +552,13 @@ impl GameApp {
         }
         self.canvas
             .rect(0.0, h - 44.0, w, 44.0, [0.035, 0.055, 0.08, 0.88]);
-        self.canvas.text(
-            18.0,
-            h - 30.0,
-            1.0,
-            "WASD MOVE  SPACE PASS  J SHOOT  SHIFT SPRINT  TAB SWITCH  ESC PAUSE  F11 FULLSCREEN",
-            [0.92, 0.94, 0.92, 1.0],
-        );
+        let controls = if self.fly_mode {
+            "FLY CAMERA  WASD MOVE  Q/E UP/DOWN  ARROWS LOOK  SHIFT FAST  C EXIT"
+        } else {
+            "WASD MOVE  SPACE PASS  J SHOOT  SHIFT SPRINT  TAB SWITCH  C FLY  ESC PAUSE"
+        };
+        self.canvas
+            .text(18.0, h - 30.0, 1.0, controls, [0.92, 0.94, 0.92, 1.0]);
         if self.goal_toast_seconds > 0.0 {
             let panel_w = 260.0;
             let panel_x = (w - panel_w) * 0.5;
@@ -547,7 +602,7 @@ impl GameApp {
         }
         if self.show_debug {
             self.canvas
-                .rect(14.0, 78.0, 212.0, 90.0, [0.025, 0.035, 0.05, 0.87]);
+                .rect(14.0, 78.0, 292.0, 90.0, [0.025, 0.035, 0.05, 0.87]);
             let debug_text = format!(
                 "F3 DEBUG  FPS {:03.0}  TICKS {}",
                 self.fps, self.match_state.steps
@@ -564,7 +619,11 @@ impl GameApp {
                 22.0,
                 129.0,
                 1.0,
-                "AI 20 HZ  DRAW 3  GPU SKINNING OFF",
+                if self.fly_mode {
+                    "FLY CAMERA  SHADOW 2048 PCF  4X MSAA"
+                } else {
+                    "FOLLOW VIEW  SHADOW 2048 PCF  4X MSAA"
+                },
                 [0.75, 0.84, 0.91, 1.0],
             );
         }
@@ -592,6 +651,7 @@ impl GameApp {
             debug_overlay: self.show_debug,
             fps: self.fps,
             sim_ticks: self.match_state.steps,
+            fly_camera: self.fly_mode.then_some(self.fly_camera),
         };
         if let Some(renderer) = &mut self.renderer {
             match renderer.render(&scene, &self.canvas) {
@@ -650,6 +710,7 @@ impl ApplicationHandler for GameApp {
                         debug_overlay: self.show_debug,
                         fps: self.fps,
                         sim_ticks: self.match_state.steps,
+                        fly_camera: self.fly_mode.then_some(self.fly_camera),
                     };
                     let result = self
                         .renderer

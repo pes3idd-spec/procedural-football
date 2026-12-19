@@ -6,7 +6,7 @@ A native 3D football (soccer) prototype for Windows, written in Rust with a cust
 
 ## Play
 
-The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the [v0.1.0 Windows x64 ZIP](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip), extract it, then start `football.exe`. The archive contains the executable, README and MIT license. Verify the archive using the published [SHA-256 file](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip.sha256). The program saves its small settings file under `%APPDATA%\ProceduralFootball\settings.json` and writes a panic log to `%LOCALAPPDATA%\ProceduralFootball\crash.log`.
+The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the [v0.1.0 Windows x64 ZIP](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip), extract it, then start `football.exe`. The archive contains the executable, README and MIT license. Verify the archive using the published [SHA-256 file](https://github.com/pes3idd-spec/procedural-football/releases/download/v0.1.0/football-windows-x64.zip.sha256). The v0.1.0 executable predates M1 and does not include the fly-camera controls below. The program saves its small settings file under `%APPDATA%\ProceduralFootball\settings.json` and writes a panic log to `%LOCALAPPDATA%\ProceduralFootball\crash.log`.
 
 ### Keyboard controls
 
@@ -17,6 +17,7 @@ The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the
 | J | Shoot |
 | Left or right Shift | Sprint |
 | Tab | Switch controlled player |
+| C | Toggle keyboard fly camera |
 | Esc | Pause / resume |
 | Enter | Resume while paused |
 | Q | Quit while paused |
@@ -25,6 +26,8 @@ The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the
 | F3 | Toggle diagnostics |
 
 Gamepad input, local multiplayer, and a complete in-game menu are not implemented yet.
+
+In fly-camera mode, use **W/A/S/D** to move, **Q/E** to descend or rise, the **arrow keys** to look, and **Shift** to move faster. Press **C** again to return to the follow camera; player gameplay input is paused while the fly camera is active.
 
 ## Command-line options
 

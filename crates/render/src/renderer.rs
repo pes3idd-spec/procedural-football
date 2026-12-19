@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::{fs::File, path::Path};
 
+use crate::camera::FlyCamera;
 use anim::gait;
 use anyhow::{anyhow, Context, Result};
 use bytemuck::{Pod, Zeroable};
@@ -14,6 +15,7 @@ use wgpu::util::DeviceExt;
 use winit::window::Window;
 
 const SAMPLE_COUNT: u32 = 4;
+const SHADOW_MAP_SIZE: u32 = 2048;
 const WORLD_ATTRIBUTES: [wgpu::VertexAttribute; 3] =
     wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4];
 const UI_ATTRIBUTES: [wgpu::VertexAttribute; 2] =
@@ -54,6 +56,8 @@ pub struct FrameScene<'a> {
     pub fps: f32,
     /// Number of fixed simulation ticks completed.
     pub sim_ticks: u64,
+    /// Optional free-fly camera; `None` retains the damped ball-follow view.
+    pub fly_camera: Option<FlyCamera>,
 }
 
 /// Renderer counters for the built-in diagnostics display.
@@ -69,6 +73,7 @@ pub struct RenderStats {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
     view_proj: [[f32; 4]; 4],
+    light_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -85,9 +90,14 @@ pub struct Renderer {
     config: wgpu::SurfaceConfiguration,
     adapter: wgpu::Adapter,
     world_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
     ui_pipeline: wgpu::RenderPipeline,
     camera_buffer: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
+    shadow_bind_group: wgpu::BindGroup,
+    shadow_view: wgpu::TextureView,
+    _shadow_texture: wgpu::Texture,
+    _shadow_sampler: wgpu::Sampler,
     ui_buffer: wgpu::Buffer,
     ui_bind_group: wgpu::BindGroup,
     static_vertex: wgpu::Buffer,
@@ -205,6 +215,67 @@ impl Renderer {
                 resource: camera_buffer.as_entire_binding(),
             }],
         });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow-map-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("directional-shadow-map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("directional-shadow-comparison-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("directional-shadow-bind-group"),
+            layout: &shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
         let ui_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ui-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -243,9 +314,15 @@ impl Renderer {
         });
         let world_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world-pipeline-layout"),
-            bind_group_layouts: &[&camera_layout],
+            bind_group_layouts: &[&camera_layout, &shadow_layout],
             push_constant_ranges: &[],
         });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shadow-pipeline-layout"),
+                bind_group_layouts: &[&camera_layout],
+                push_constant_ranges: &[],
+            });
         let ui_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ui-pipeline-layout"),
             bind_group_layouts: &[&ui_layout],
@@ -295,6 +372,44 @@ impl Renderer {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
+            multiview: None,
+            cache: None,
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("directional-shadow-depth-pipeline"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &world_shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &WORLD_ATTRIBUTES,
+                }],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: None,
             multiview: None,
             cache: None,
         });
@@ -423,9 +538,14 @@ impl Renderer {
             config,
             adapter,
             world_pipeline,
+            shadow_pipeline,
             ui_pipeline,
             camera_buffer,
             camera_bind_group,
+            shadow_bind_group,
+            shadow_view,
+            _shadow_texture: shadow_texture,
+            _shadow_sampler: shadow_sampler,
             ui_buffer,
             ui_bind_group,
             static_vertex,
@@ -493,23 +613,17 @@ impl Renderer {
         canvas: &UiCanvas,
     ) -> std::result::Result<RenderStats, wgpu::SurfaceError> {
         self.update_dynamic_geometry(scene);
-        let projection = Mat4::perspective_rh(
-            43.0_f32.to_radians(),
-            self.size.0 as f32 / self.size.1.max(1) as f32,
-            0.1,
-            320.0,
-        );
         let desired_target = Vec3::new(
             scene.ball_position.x * 0.24,
             0.0,
             scene.ball_position.y * 0.18,
         );
         self.camera_target = self.camera_target.lerp(desired_target, 0.045);
-        let eye = self.camera_target + Vec3::new(0.0, 93.0, 76.0);
-        let view = Mat4::look_at_rh(eye, self.camera_target, Vec3::Y);
-        let camera = CameraUniform {
-            view_proj: (projection * view).to_cols_array_2d(),
-        };
+        let camera = make_camera_uniform(
+            self.camera_target,
+            self.size.0 as f32 / self.size.1.max(1) as f32,
+            scene.fly_camera,
+        );
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
         let ui = UiUniform {
@@ -548,6 +662,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("football-frame-encoder"),
             });
+        self.encode_shadow_pass(&mut encoder);
         {
             let color_attachment = Some(wgpu::RenderPassColorAttachment {
                 view: &self.msaa_view,
@@ -579,15 +694,16 @@ impl Renderer {
             });
             pass.set_pipeline(&self.world_pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_bind_group(1, &self.shadow_bind_group, &[]);
             pass.set_vertex_buffer(0, self.static_vertex.slice(..));
             pass.set_index_buffer(self.static_index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.static_index_count, 0, 0..1);
-            let mut draw_calls = 1;
+            let mut draw_calls = 2;
             if !self.dynamic_indices.is_empty() {
                 pass.set_vertex_buffer(0, self.dynamic_vertex.slice(..));
                 pass.set_index_buffer(self.dynamic_index.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.dynamic_indices.len() as u32, 0, 0..1);
-                draw_calls += 1;
+                draw_calls += 2;
             }
             if !self.ui_vertices.is_empty() && !canvas.indices.is_empty() {
                 pass.set_pipeline(&self.ui_pipeline);
@@ -597,8 +713,8 @@ impl Renderer {
                 pass.draw_indexed(0..canvas.indices.len() as u32, 0, 0..1);
                 draw_calls += 1;
             }
-            let triangles = (self.static_index_count as usize
-                + self.dynamic_indices.len()
+            let triangles = (self.static_index_count as usize * 2
+                + self.dynamic_indices.len() * 2
                 + canvas.indices.len())
                 / 3;
             drop(pass);
@@ -629,17 +745,11 @@ impl Renderer {
             scene.ball_position.y * 0.18,
         );
         self.camera_target = self.camera_target.lerp(target, 0.25);
-        let projection = Mat4::perspective_rh(
-            43.0_f32.to_radians(),
+        let camera = make_camera_uniform(
+            self.camera_target,
             width as f32 / height as f32,
-            0.1,
-            320.0,
+            scene.fly_camera,
         );
-        let eye = self.camera_target + Vec3::new(0.0, 93.0, 76.0);
-        let camera = CameraUniform {
-            view_proj: (projection * Mat4::look_at_rh(eye, self.camera_target, Vec3::Y))
-                .to_cols_array_2d(),
-        };
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&camera));
         let ui = UiUniform {
@@ -711,6 +821,7 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("offscreen-screenshot-encoder"),
             });
+        self.encode_shadow_pass(&mut encoder);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen-screenshot-pass"),
@@ -741,6 +852,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.world_pipeline);
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
+            pass.set_bind_group(1, &self.shadow_bind_group, &[]);
             pass.set_vertex_buffer(0, self.static_vertex.slice(..));
             pass.set_index_buffer(self.static_index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..self.static_index_count, 0, 0..1);
@@ -871,6 +983,60 @@ impl Renderer {
             &mut self.dynamic_vertices,
             &mut self.dynamic_indices,
         );
+    }
+
+    fn encode_shadow_pass(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("directional-shadow-depth-pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_bind_group(0, &self.camera_bind_group, &[]);
+        pass.set_vertex_buffer(0, self.static_vertex.slice(..));
+        pass.set_index_buffer(self.static_index.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.static_index_count, 0, 0..1);
+        if !self.dynamic_indices.is_empty() {
+            pass.set_vertex_buffer(0, self.dynamic_vertex.slice(..));
+            pass.set_index_buffer(self.dynamic_index.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..self.dynamic_indices.len() as u32, 0, 0..1);
+        }
+    }
+}
+
+fn make_camera_uniform(
+    target: Vec3,
+    aspect_ratio: f32,
+    fly_camera: Option<FlyCamera>,
+) -> CameraUniform {
+    let aspect = if aspect_ratio.is_finite() && aspect_ratio > 0.0 {
+        aspect_ratio
+    } else {
+        1.0
+    };
+    let projection = Mat4::perspective_rh(43.0_f32.to_radians(), aspect, 0.1, 320.0);
+    let view_proj = fly_camera.map_or_else(
+        || {
+            let eye = target + Vec3::new(0.0, 93.0, 76.0);
+            projection * Mat4::look_at_rh(eye, target, Vec3::Y)
+        },
+        |camera| camera.view_projection(aspect),
+    );
+    let sun_direction = Vec3::new(-0.38, 0.84, 0.32).normalize();
+    let light_view = Mat4::look_at_rh(sun_direction * 180.0, Vec3::ZERO, Vec3::Y);
+    let light_projection = Mat4::orthographic_rh(-130.0, 130.0, -130.0, 130.0, 0.1, 320.0);
+    CameraUniform {
+        view_proj: view_proj.to_cols_array_2d(),
+        light_view_proj: (light_projection * light_view).to_cols_array_2d(),
     }
 }
 
@@ -1097,6 +1263,28 @@ mod tests {
         assert!(bounds.min.x < -60.0 && bounds.max.x > 60.0);
         assert!(bounds.max.y > 18.0);
         assert!(stadium.indices.len() > 70_000);
+    }
+
+    #[test]
+    fn directional_shadow_frustum_contains_the_generated_stadium() {
+        let stadium = build_static_mesh().expect("procedural stadium");
+        let camera = make_camera_uniform(Vec3::ZERO, 1.0, None);
+        let light_view_projection = Mat4::from_cols_array_2d(&camera.light_view_proj);
+        for vertex in &stadium.vertices {
+            let clip = light_view_projection * Vec3::from_array(vertex.position).extend(1.0);
+            let ndc = clip.truncate() / clip.w;
+            assert!(
+                clip.w > 0.0 && ndc.is_finite(),
+                "invalid light projection for vertex {:?}",
+                vertex.position
+            );
+            assert!(
+                ndc.x.abs() < 0.99 && ndc.y.abs() < 0.99 && (0.0..1.0).contains(&ndc.z),
+                "stadium vertex {:?} is outside the shadow frustum at {:?}",
+                vertex.position,
+                ndc
+            );
+        }
     }
 
     #[test]
