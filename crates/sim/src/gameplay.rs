@@ -259,7 +259,7 @@ fn update_stamina(player: &mut Player, desired_speed: f32, dt: f32) {
         // Running drains gently; near-max sprinting costs substantially more.
         0.0025 + 0.010 * (effort * effort)
     } else {
-        // Recovery is slower than sprint loss and occurs only while nearly still.
+        // Recovery is faster than even maximum sprint loss and occurs only while nearly still.
         -0.025
     };
     player.stamina = (player.stamina - rate * dt).clamp(0.0, 1.0);

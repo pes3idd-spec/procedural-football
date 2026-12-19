@@ -656,6 +656,11 @@ fn fixed_dt_is_enforced_and_rng_is_reproducible() {
 fn sprint_drains_stamina_and_standing_recovers_it() {
     let mut game = Match::new(120, quick()).expect("valid settings");
     let controlled = game.controlled_player;
+    assert!(game
+        .home
+        .iter()
+        .chain(game.away.iter())
+        .all(|player| player.stamina == 1.0));
     game.home[controlled].stamina = 0.6;
     game.step(Input {
         movement: Vec3::X,
@@ -671,6 +676,19 @@ fn sprint_drains_stamina_and_standing_recovers_it() {
     }
     assert!(game.home[controlled].stamina > after_sprint);
     assert!(game.home[controlled].stamina <= 1.0);
+}
+
+#[test]
+fn nonsprint_movement_drains_stamina() {
+    let mut game = Match::new(123, quick()).expect("valid settings");
+    let controlled = game.controlled_player;
+    game.home[controlled].stamina = 0.6;
+    game.step(Input {
+        movement: Vec3::X,
+        ..Input::default()
+    })
+    .expect("nonsprint movement step");
+    assert!(game.home[controlled].stamina < 0.6);
 }
 
 #[test]
