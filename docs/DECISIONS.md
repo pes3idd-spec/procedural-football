@@ -121,7 +121,7 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 ### M5 bounded stoppage-time accounting
 
 - Credit each 60-tick non-kickoff dead-ball countdown, goal pause and post-goal kickoff setup toward a per-half added-play allowance. Keep the existing clock freeze during the pause; after regulation, allow live play until the earned allowance is used. Exclude the opening/second-half kickoff setup and the non-simulation wait for a human `R` release.
-- Cap the allowance at 10% of configured half duration, reset it at halftime, and include it in deterministic state hashing. This is a bounded deterministic substitute for the real-time stoppage measurement the current simulation does not have; it does not model referee discretion or a displayed `+N` clock.
+- Cap the allowance at 10% of configured half duration, reset it at halftime, and include it in deterministic state hashing. In the HUD, display elapsed added play as the nominal period minute plus the rounded-up added minute (`45+1` or `90+1` at the default half length). This reports simulated elapsed added play; it does not announce a referee-selected fixed `+N` allowance or model referee discretion.
 - Preserve full M5 gaps: other time-loss sources, broader card/referee behavior and the required two-half downloaded-executable acceptance remain incomplete.
 
 ### M5 throw-in release profile

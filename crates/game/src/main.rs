@@ -23,6 +23,28 @@ use winit::window::{Fullscreen, Window, WindowAttributes, WindowId};
 const FIXED_DT: f32 = 1.0 / 120.0;
 const HALF_SECONDS: f32 = 45.0 * 60.0;
 
+fn write_match_clock(text: &mut String, half_elapsed: f32, half_seconds: f32, second_half: bool) {
+    if half_elapsed > half_seconds {
+        let regulation_seconds = if second_half {
+            half_seconds * 2.0
+        } else {
+            half_seconds
+        };
+        let regulation_minute = (regulation_seconds / 60.0).floor() as u32;
+        let added_minutes = ((half_elapsed - half_seconds) / 60.0).ceil().max(1.0) as u32;
+        let _ = write!(text, "{regulation_minute:02}+{added_minutes}");
+    } else {
+        let elapsed = if second_half {
+            half_seconds + half_elapsed
+        } else {
+            half_elapsed
+        };
+        let minute = (elapsed / 60.0).floor() as u32;
+        let second = (elapsed as u32) % 60;
+        let _ = write!(text, "{minute:02}:{second:02}");
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct AppSettings {
@@ -561,18 +583,14 @@ impl GameApp {
             &self.score_text,
             [0.98, 0.97, 0.88, 1.0],
         );
-        let elapsed = match self.match_state.phase {
-            MatchPhase::SecondHalf | MatchPhase::Finished => {
-                HALF_SECONDS + self.match_state.half_time
-            }
-            MatchPhase::FirstHalf | MatchPhase::HalfTime => self.match_state.half_time,
-        };
-        let minute = (elapsed / 60.0).floor() as u32;
-        let _ = write!(
-            self.clock_text,
-            "{:02}:{:02}",
-            minute,
-            ((elapsed as u32) % 60)
+        write_match_clock(
+            &mut self.clock_text,
+            self.match_state.half_time,
+            self.match_state.settings.half_seconds,
+            matches!(
+                self.match_state.phase,
+                MatchPhase::SecondHalf | MatchPhase::Finished
+            ),
         );
         let clock_x = w - 114.0;
         self.canvas.text(
@@ -869,6 +887,29 @@ mod tests {
         )
         .expect("deserialize invalid settings");
         assert!(!(640..=3840).contains(&invalid.width));
+    }
+
+    #[test]
+    fn clock_shows_elapsed_added_time_for_both_halves_and_configured_duration() {
+        let mut clock = String::new();
+        write_match_clock(&mut clock, HALF_SECONDS + 1.0, HALF_SECONDS, false);
+        assert_eq!(clock, "45+1");
+
+        clock.clear();
+        write_match_clock(&mut clock, HALF_SECONDS + 61.0, HALF_SECONDS, false);
+        assert_eq!(clock, "45+2");
+
+        clock.clear();
+        write_match_clock(&mut clock, HALF_SECONDS + 1.0, HALF_SECONDS, true);
+        assert_eq!(clock, "90+1");
+
+        clock.clear();
+        write_match_clock(&mut clock, 91.0, 120.0, false);
+        assert_eq!(clock, "01:31");
+
+        clock.clear();
+        write_match_clock(&mut clock, 121.0, 120.0, false);
+        assert_eq!(clock, "02+1");
     }
 
     #[test]
