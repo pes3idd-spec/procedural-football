@@ -9,6 +9,9 @@ use glam::Vec3;
 const GOALKEEPER_LINE_OFFSET: f32 = 1.0;
 const GOALKEEPER_POST_CLEARANCE: f32 = 0.5;
 const GOALKEEPER_PREDICTION_SECONDS: f32 = 2.0;
+const AI_CHASE_DISTANCE: f32 = 22.0;
+const AI_SPRINT_DISTANCE: f32 = 2.0;
+const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
 
 /// Pass or shot action stored for one short-kick playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,8 +170,15 @@ impl Match {
                         ai_target(player, ball_pos, length)
                     };
                     let delta = target - player.position;
+                    let sprinting = player.id != 0
+                        && player.position.distance_squared(ball_pos)
+                            <= AI_CHASE_DISTANCE * AI_CHASE_DISTANCE
+                        && delta.length_squared() > AI_SPRINT_DISTANCE * AI_SPRINT_DISTANCE
+                        && player.stamina > AI_SPRINT_MIN_STAMINA;
                     if delta.length() > 0.15 {
-                        delta.normalize() * movement_speed(player, false) * 0.68
+                        delta.normalize()
+                            * movement_speed(player, sprinting)
+                            * if sprinting { 1.0 } else { 0.68 }
                     } else {
                         Vec3::ZERO
                     }

@@ -56,7 +56,8 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Give each generated player a deterministic pace rating in the inclusive 0–100 range and map it linearly to a fresh top speed of 6.5–9.5 m/s. Continue to derive keyboard/AI desired velocity from this shared stat, with keyboard movement direction and sprint input retained.
 - Track stamina as a normalized 0–1 value in match state. Apply per-fixed-step exertion drain while running (more at near-sprint effort), recover only while nearly stationary, and reduce attainable pace smoothly down to 72% of fresh speed at empty stamina. These rates are first-pass playability values, not empirically calibrated football data.
-- Hash pace and stamina so fixed-step seeded runs include fatigue in their deterministic state identity. This slice does not implement tactical substitutions, injury/fatigue UI or stamina-aware AI decision-making; M5 remains incomplete.
+- Hash pace and stamina so fixed-step seeded runs include fatigue in their deterministic state identity. This slice does not implement tactical substitutions, injury/fatigue UI or full stamina-aware AI utility decision-making; M5 remains incomplete.
+- Add a narrow deterministic chase-sprint heuristic: an outfield AI player uses sprint speed only when its target is more than 2.0 m away, the player is within 22.0 m of the ball, and stamina exceeds 0.25. Other AI movement uses non-sprint speed. This is not utility scoring, off-ball role logic or a balance-calibrated fatigue model.
 
 ### M5 goalkeeper positioning slice
 

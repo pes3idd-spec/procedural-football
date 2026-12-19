@@ -767,6 +767,30 @@ fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
 }
 
 #[test]
+fn outfield_ai_sprints_on_a_nearby_chase_only_when_stamina_is_available() {
+    let mut fresh = Match::new(125, quick()).expect("valid settings");
+    let mut tired = fresh.clone();
+    for game in [&mut fresh, &mut tired] {
+        game.ball.position = Vec3::new(0.0, 0.0, game.ball.radius);
+        game.ball.velocity = Vec3::ZERO;
+        game.away[1].position = Vec3::new(-4.0, 0.0, 0.0);
+        game.away[1].velocity = Vec3::ZERO;
+    }
+    fresh.away[1].stamina = 1.0;
+    tired.away[1].stamina = 0.25;
+
+    fresh.step(Input::default()).expect("fresh AI sprint step");
+    tired
+        .step(Input::default())
+        .expect("fatigued AI movement step");
+
+    assert!(fresh.away[1].velocity.length() > tired.away[1].velocity.length());
+    let fresh_drain = 1.0 - fresh.away[1].stamina;
+    let tired_drain = 0.25 - tired.away[1].stamina;
+    assert!(fresh_drain > tired_drain);
+}
+
+#[test]
 fn stamina_is_bounded_finite_and_included_in_state_hash() {
     let mut game = Match::new(122, quick()).expect("valid settings");
     let initial_hash = game.state_hash();
