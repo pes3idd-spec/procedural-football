@@ -1147,6 +1147,47 @@ fn high_speed_touchline_exit_awards_one_throw_in_and_pauses_match_clock() {
 }
 
 #[test]
+fn awarded_home_restart_selects_nearest_player_for_control() {
+    let mut game = live_match(133, quick()).expect("valid settings");
+    let field_y = game.settings.field_width * 0.5;
+    for player in &mut game.home {
+        player.position = Vec3::new(-25.0, -15.0, 0.0);
+    }
+    let taker_id = game.home[4].id;
+    game.home[4].position = Vec3::new(0.0, field_y - 0.25, 0.0);
+    game.controlled_player = 9;
+    game.ball.position = Vec3::new(0.0, field_y - 0.1, game.ball.radius);
+    game.ball.velocity = Vec3::new(1.0, 35.0, 0.0);
+    game.last_touch = Some(Possession {
+        side: Side::Away,
+        player_id: game.away[9].id,
+    });
+
+    game.step(Input::default())
+        .expect("cross touchline to award Home restart");
+    let restart = game.restart.expect("Home throw-in countdown");
+    assert_eq!(restart.kind, RestartKind::ThrowIn);
+    assert_eq!(restart.awarded_to, Side::Home);
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default())
+            .expect("count down Home restart");
+    }
+
+    let owner = game
+        .possession
+        .expect("Home restart taker receives possession");
+    assert_eq!(
+        owner,
+        Possession {
+            side: Side::Home,
+            player_id: taker_id
+        }
+    );
+    assert_eq!(game.controlled_player, 4);
+    assert_eq!(game.controlled().map(|player| player.id), Some(taker_id));
+}
+
+#[test]
 fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
     let cases = [
         (true, Side::Home, RestartKind::GoalKick, Side::Away),

@@ -578,6 +578,17 @@ impl Match {
                 side: player.side,
                 player_id: player.id,
             });
+        if let Some(owner) = owner.as_ref() {
+            if owner.side == Side::Home {
+                if let Some(index) = self
+                    .home
+                    .iter()
+                    .position(|player| player.id == owner.player_id)
+                {
+                    self.controlled_player = index;
+                }
+            }
+        }
         self.possession = owner;
         self.last_touch = owner;
     }

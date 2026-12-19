@@ -75,6 +75,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - When possession belongs to a non-human player, reuse the authored short-kick controller and apply the pass/shot only at `ball_contact`. Choose a shot for a non-goalkeeper within 22 m of the attacking goal and within 16 m of the pitch center; otherwise pass toward the nearest teammate. Track the correct team statistics and carry side identity through the active kick animation so both teams can render it. This makes the basic AI capable of moving and releasing the ball, but is not utility AI: pass lanes, pressure, dribble/clear choices, off-ball runs, difficulty and tactical team behavior remain out of scope.
 
+### M5 restart control handoff
+
+- When a restart countdown gives the nearest awarded-side player possession, also select that taker for human control if Home is awarded. Keep the current Home selection when Away is awarded. This connects the dead-ball award to user input without claiming a dedicated throw-in, corner or goal-kick release.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
