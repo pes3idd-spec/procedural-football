@@ -2,6 +2,7 @@
 //! Native wgpu rendering for the procedural football game.
 
 mod camera;
+mod goal_net;
 mod renderer;
 
 /// Number of generated model appearances available to the native viewer.

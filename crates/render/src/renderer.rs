@@ -13,6 +13,7 @@ use modelgen::{
     box_mesh, football_ball, football_pitch, regulation_goal, stadium_shell, GeneratedPlayer, Mesh,
     PitchConfig, PlayerColors, Vertex,
 };
+use sim::GoalNet;
 use ui::{UiCanvas, UiVertex};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -67,6 +68,8 @@ pub struct FrameScene<'a> {
     pub fly_camera: Option<FlyCamera>,
     /// Use close-up model showcase framing instead of the broadcast camera.
     pub viewer_mode: bool,
+    /// Spring states for positive-X then negative-X goal nets.
+    pub nets: &'a [GoalNet; 2],
 }
 
 /// Renderer counters for the built-in diagnostics display.
@@ -1230,6 +1233,16 @@ impl Renderer {
             &mut self.dynamic_vertices,
             &mut self.dynamic_indices,
         );
+        if !scene.viewer_mode {
+            for (index, net) in scene.nets.iter().enumerate() {
+                crate::goal_net::append_net_geometry(
+                    net,
+                    index == 0,
+                    &mut self.dynamic_vertices,
+                    &mut self.dynamic_indices,
+                );
+            }
+        }
         Ok(())
     }
 
@@ -1423,31 +1436,6 @@ fn build_static_mesh() -> Result<Mesh> {
                 * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2),
         );
         merge_mesh(&mut mesh, &goal)?;
-        // A fine rear net grid is generated as line ribbons rather than imported cloth.
-        let goal_x = sign * 54.7;
-        let net_color = [0.70, 0.75, 0.72, 1.0];
-        for column in 0..=10 {
-            let z = -3.66 + column as f32 * 0.732;
-            modelgen::line(
-                &mut mesh,
-                Vec3::new(goal_x, 0.0, z),
-                Vec3::new(goal_x, 2.44, z),
-                0.018,
-                Vec3::X,
-                net_color,
-            );
-        }
-        for row in 0..=4 {
-            let y = row as f32 * (2.44 / 4.0);
-            modelgen::line(
-                &mut mesh,
-                Vec3::new(goal_x, y, -3.66),
-                Vec3::new(goal_x, y, 3.66),
-                0.018,
-                Vec3::X,
-                net_color,
-            );
-        }
     }
     let stands = stadium_shell(115.0, 78.0, 11.0, 8.0, [0.18, 0.22, 0.28, 1.0]);
     merge_mesh(&mut mesh, &stands)?;
