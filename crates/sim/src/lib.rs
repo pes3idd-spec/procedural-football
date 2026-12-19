@@ -65,6 +65,8 @@ pub struct Possession {
 /// Restart awarded after the ball fully crosses a touchline or goal line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RestartKind {
+    /// Opening kick-off at midfield.
+    KickOff,
     /// Throw-in awarded to the team that did not touch the ball last.
     ThrowIn,
     /// Corner kick awarded after a defender last touched a goal-line exit.
@@ -382,7 +384,7 @@ impl Match {
         }
         let kick_controller =
             gameplay::KickController::new().map_err(|_| SimError::InvalidAnimation)?;
-        Ok(Self {
+        let mut game = Self {
             settings,
             home,
             away,
@@ -407,7 +409,9 @@ impl Match {
             goal_pause: 0,
             pending_pass: None,
             kick_controller,
-        })
+        };
+        game.start_kickoff(Side::Home, Input::default());
+        Ok(game)
     }
 
     /// Returns the home-team player currently controlled by the user.
@@ -483,6 +487,7 @@ impl Match {
         };
 
         match kind {
+            RestartKind::KickOff => {}
             RestartKind::ThrowIn => {
                 self.stats.throw_ins = self.stats.throw_ins.saturating_add(1);
             }
@@ -505,6 +510,52 @@ impl Match {
             ticks_remaining: RESTART_PAUSE_TICKS,
         });
         self.kick_controller.cancel_for_dead_ball(input);
+    }
+
+    fn start_kickoff(&mut self, side: Side, input: Input) {
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let minimum_distance = 9.4_f32;
+        let maximum_distance = field_x - 0.5;
+        let home_attack_sign = self.attacking_sign(Side::Home);
+        let away_attack_sign = self.attacking_sign(Side::Away);
+        for player in self.home.iter_mut().chain(self.away.iter_mut()) {
+            player.velocity = Vec3::ZERO;
+            if player.side == side && player.id == 9 {
+                player.position = Vec3::ZERO;
+                continue;
+            }
+            let own_half_distance = player
+                .home_position
+                .x
+                .abs()
+                .clamp(minimum_distance, maximum_distance);
+            let attack_sign = if player.side == Side::Home {
+                home_attack_sign
+            } else {
+                away_attack_sign
+            };
+            player.position = Vec3::new(
+                -attack_sign * own_half_distance,
+                player.home_position.y.clamp(-field_y + 0.5, field_y - 0.5),
+                0.0,
+            );
+        }
+        self.ball.position = Vec3::new(0.0, 0.0, self.ball.radius);
+        self.ball.velocity = Vec3::ZERO;
+        self.ball.spin = Vec3::ZERO;
+        self.possession = None;
+        self.last_touch = None;
+        self.pending_pass = None;
+        self.goal_pause = 0;
+        self.restart = Some(RestartState {
+            kind: RestartKind::KickOff,
+            awarded_to: side,
+            position: self.ball.position,
+            ticks_remaining: RESTART_PAUSE_TICKS,
+        });
+        self.kick_controller.cancel_for_dead_ball(input);
+        self.switch_latched = input.switch_player;
     }
 
     fn assign_restart_possession(&mut self, side: Side) {
@@ -610,7 +661,9 @@ impl Match {
             self.restart = (!restart_finished).then_some(restart);
             self.kick_controller.cancel_for_dead_ball(input);
             self.switch_latched = input.switch_player;
-            self.update_players(input);
+            if restart.kind != RestartKind::KickOff {
+                self.update_players(input);
+            }
             if restart_finished {
                 self.assign_restart_possession(restart.awarded_to);
             }
@@ -665,6 +718,7 @@ impl Match {
             add(
                 &mut h,
                 match restart.kind {
+                    RestartKind::KickOff => 4,
                     RestartKind::ThrowIn => 1,
                     RestartKind::Corner => 2,
                     RestartKind::GoalKick => 3,

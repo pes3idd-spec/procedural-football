@@ -8,6 +8,22 @@ fn quick() -> Settings {
     }
 }
 
+fn live_match(seed: u64, settings: Settings) -> Result<Match, SimError> {
+    let mut game = super::Match::new(seed, settings).expect("valid settings");
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default())
+            .expect("complete opening kickoff");
+    }
+    assert!(game.restart.is_none());
+    game.possession = None;
+    game.last_touch = None;
+    game.pending_pass = None;
+    game.ball.position = Vec3::new(0.0, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    Ok(game)
+}
+
 fn give_home_control(game: &mut Match) {
     let index = game
         .controlled_player
@@ -39,6 +55,62 @@ fn kick_playback_steps(game: &Match) -> usize {
         as usize
 }
 
+#[test]
+fn opening_kickoff_lines_up_both_teams_and_pauses_until_home_takes_possession() {
+    let mut game = super::Match::new(1240, quick()).expect("valid settings");
+    let kickoff = game.restart.expect("opening kickoff countdown");
+    assert_eq!(kickoff.kind, RestartKind::KickOff);
+    assert_eq!(kickoff.awarded_to, Side::Home);
+    assert_eq!(kickoff.position, Vec3::new(0.0, 0.0, game.ball.radius));
+    assert_eq!(game.ball.position, kickoff.position);
+    assert_eq!(game.home[9].position, Vec3::ZERO);
+
+    for player in game.home.iter().chain(game.away.iter()) {
+        if player.side == Side::Home && player.id == 9 {
+            continue;
+        }
+        let distance_from_center = Vec3::new(player.position.x, player.position.y, 0.0).length();
+        assert!(distance_from_center >= 9.15);
+        assert!(player.position.x * game.attacking_sign(player.side) <= -9.15);
+    }
+
+    for _ in 0..RESTART_PAUSE_TICKS - 1 {
+        game.step(Input::default()).expect("count down kickoff");
+        assert_eq!(game.half_time, 0.0);
+    }
+    assert_eq!(game.restart.expect("last kickoff tick").ticks_remaining, 1);
+    game.step(Input::default())
+        .expect("release kickoff to Home");
+    assert!(game.restart.is_none());
+    let owner = game.possession.expect("Home receives kickoff");
+    assert_eq!(owner.side, Side::Home);
+    assert_eq!(owner.player_id, 9);
+    assert_eq!(game.last_touch, Some(owner));
+}
+
+#[test]
+fn opening_kickoff_pass_uses_the_authored_ball_contact_event() {
+    let mut game = super::Match::new(1241, quick()).expect("valid settings");
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default()).expect("complete kickoff setup");
+    }
+    let contact_steps = kick_contact_steps(&game);
+    let pass = Input {
+        pass: true,
+        ..Input::default()
+    };
+    for _ in 0..contact_steps - 1 {
+        game.step(pass).expect("prepare kickoff pass");
+        assert_eq!(game.stats.home_passes, 0);
+        assert!(game.pending_pass.is_none());
+    }
+    game.step(pass).expect("kickoff pass contact");
+    assert!(game.ball.velocity.length() > 1.0);
+    assert!(game
+        .pending_pass
+        .is_some_and(|origin| origin.side == Side::Home && origin.player_id == 9));
+}
+
 fn advance_to_second_half(game: &mut Match) {
     let steps = (game.settings.half_seconds / game.settings.fixed_dt).ceil() as usize + 2;
     for _ in 0..steps {
@@ -52,8 +124,8 @@ fn advance_to_second_half(game: &mut Match) {
 
 #[test]
 fn equal_seed_and_inputs_are_bitwise_deterministic() {
-    let mut a = Match::new(1234, quick()).expect("valid settings");
-    let mut b = Match::new(1234, quick()).expect("valid settings");
+    let mut a = live_match(1234, quick()).expect("valid settings");
+    let mut b = live_match(1234, quick()).expect("valid settings");
     for i in 0..1500 {
         let input = Input {
             movement: Vec3::new(
@@ -74,7 +146,7 @@ fn equal_seed_and_inputs_are_bitwise_deterministic() {
 
 #[test]
 fn ball_energy_and_player_positions_remain_bounded() {
-    let mut game = Match::new(7, quick()).expect("valid settings");
+    let mut game = live_match(7, quick()).expect("valid settings");
     game.ball.velocity = Vec3::new(34.0, 20.0, 16.0);
     for i in 0..6000 {
         game.step(Input {
@@ -94,7 +166,7 @@ fn ball_energy_and_player_positions_remain_bounded() {
 
 #[test]
 fn post_collision_rebounds_ball_without_increasing_speed() {
-    let mut game = Match::new(99, quick()).expect("valid settings");
+    let mut game = live_match(99, quick()).expect("valid settings");
     let field_x = game.settings.field_length * 0.5;
     let post_y = game.settings.goal_width * 0.5;
     game.ball.position = Vec3::new(field_x - 0.25, post_y - 0.08, 1.0);
@@ -118,7 +190,7 @@ fn post_collision_rebounds_ball_without_increasing_speed() {
 
 #[test]
 fn crossbar_collision_rebounds_ball_without_increasing_speed() {
-    let mut game = Match::new(100, quick()).expect("valid settings");
+    let mut game = live_match(100, quick()).expect("valid settings");
     let field_x = game.settings.field_length * 0.5;
     game.ball.position = Vec3::new(field_x - 0.25, 0.0, game.settings.goal_height - 0.05);
     game.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
@@ -137,7 +209,7 @@ fn crossbar_collision_rebounds_ball_without_increasing_speed() {
 
 #[test]
 fn fast_goal_plane_crossing_scores_once_then_resets_after_goal_pause() {
-    let mut game = Match::new(99, quick()).expect("valid settings");
+    let mut game = live_match(99, quick()).expect("valid settings");
     let field_x = game.settings.field_length * 0.5;
     game.ball.position = Vec3::new(field_x - 0.1, 0.0, 1.0);
     game.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
@@ -159,7 +231,7 @@ fn fast_goal_plane_crossing_scores_once_then_resets_after_goal_pause() {
 fn fast_goal_and_rear_net_crossing_absorbs_symmetrically_and_scores_once() {
     let mut outcomes = Vec::new();
     for (seed, direction, net_index) in [(114, 1.0_f32, 0), (115, -1.0_f32, 1)] {
-        let mut game = Match::new(seed, quick()).expect("valid settings");
+        let mut game = live_match(seed, quick()).expect("valid settings");
         let field_x = game.settings.field_length * 0.5;
         let rear_plane = field_x + 2.2;
         game.ball.position = Vec3::new(direction * (field_x - 0.1), 0.4, 1.0);
@@ -215,7 +287,7 @@ fn fast_goal_and_rear_net_crossing_absorbs_symmetrically_and_scores_once() {
 
 #[test]
 fn airborne_drag_and_spin_curve_the_ball() {
-    let mut game = Match::new(103, quick()).expect("valid settings");
+    let mut game = live_match(103, quick()).expect("valid settings");
     game.ball.position = Vec3::new(0.0, 0.0, 10.0);
     game.ball.velocity = Vec3::new(20.0, 0.0, 0.0);
     game.ball.spin = Vec3::Z * 30.0;
@@ -235,7 +307,7 @@ fn airborne_drag_and_spin_curve_the_ball() {
 
 #[test]
 fn shot_waits_for_the_authored_contact_event_and_leaves_ball_and_stats_unchanged_before_it() {
-    let mut game = Match::new(104, quick()).expect("valid settings");
+    let mut game = live_match(104, quick()).expect("valid settings");
     give_home_control(&mut game);
     let contact_steps = kick_contact_steps(&game);
     let input = Input {
@@ -273,7 +345,7 @@ fn shot_waits_for_the_authored_contact_event_and_leaves_ball_and_stats_unchanged
 
 #[test]
 fn shot_contact_uses_current_lateral_input_for_spin() {
-    let mut game = Match::new(105, quick()).expect("valid settings");
+    let mut game = live_match(105, quick()).expect("valid settings");
     give_home_control(&mut game);
     let input = Input {
         movement: Vec3::new(0.0, 2.0, 0.0),
@@ -289,7 +361,7 @@ fn shot_contact_uses_current_lateral_input_for_spin() {
 
 #[test]
 fn controlled_player_receives_and_dribbles_the_ball() {
-    let mut game = Match::new(105, quick()).expect("valid settings");
+    let mut game = live_match(105, quick()).expect("valid settings");
     let owner = game.controlled_player;
     let player_position = game.home[owner].position;
     game.ball.position = player_position + Vec3::new(0.65, 0.0, game.ball.radius);
@@ -319,7 +391,7 @@ fn controlled_player_receives_and_dribbles_the_ball() {
 
 #[test]
 fn pass_contact_starts_a_pending_pass_but_only_reception_increments_pass_stats() {
-    let mut game = Match::new(106, quick()).expect("valid settings");
+    let mut game = live_match(106, quick()).expect("valid settings");
     give_home_control(&mut game);
     let passer = game.controlled_player;
     let receiver = 6;
@@ -367,7 +439,7 @@ fn pass_contact_starts_a_pending_pass_but_only_reception_increments_pass_stats()
 
 #[test]
 fn held_action_fires_once_and_release_rearms_the_next_kick() {
-    let mut game = Match::new(107, quick()).expect("valid settings");
+    let mut game = live_match(107, quick()).expect("valid settings");
     let contact_steps = kick_contact_steps(&game);
     let playback_steps = kick_playback_steps(&game);
     let hold_steps = contact_steps + playback_steps + 10;
@@ -393,7 +465,7 @@ fn held_action_fires_once_and_release_rearms_the_next_kick() {
 
 #[test]
 fn pressing_shoot_while_pass_remains_held_starts_a_new_action_after_pass_followthrough() {
-    let mut game = Match::new(113, quick()).expect("valid settings");
+    let mut game = live_match(113, quick()).expect("valid settings");
     let playback_steps = kick_playback_steps(&game);
     let contact_steps = kick_contact_steps(&game);
     let pass = Input {
@@ -421,7 +493,7 @@ fn pressing_shoot_while_pass_remains_held_starts_a_new_action_after_pass_followt
 
 #[test]
 fn unavailable_control_does_not_start_or_defer_a_held_kick() {
-    let mut game = Match::new(108, quick()).expect("valid settings");
+    let mut game = live_match(108, quick()).expect("valid settings");
     let contact_steps = kick_contact_steps(&game);
     let input = Input {
         shoot: true,
@@ -453,7 +525,7 @@ fn unavailable_control_does_not_start_or_defer_a_held_kick() {
 
 #[test]
 fn losing_control_before_contact_cancels_the_action() {
-    let mut game = Match::new(109, quick()).expect("valid settings");
+    let mut game = live_match(109, quick()).expect("valid settings");
     give_home_control(&mut game);
     let contact_steps = kick_contact_steps(&game);
     let input = Input {
@@ -479,7 +551,7 @@ fn losing_control_before_contact_cancels_the_action() {
 
 #[test]
 fn simultaneous_pass_and_shot_input_uses_shot_precedence() {
-    let mut game = Match::new(110, quick()).expect("valid settings");
+    let mut game = live_match(110, quick()).expect("valid settings");
     give_home_control(&mut game);
     let input = Input {
         pass: true,
@@ -497,8 +569,8 @@ fn simultaneous_pass_and_shot_input_uses_shot_precedence() {
 
 #[test]
 fn kick_event_playback_is_included_in_deterministic_match_hashes() {
-    let mut idle = Match::new(111, quick()).expect("valid settings");
-    let mut active = Match::new(111, quick()).expect("valid settings");
+    let mut idle = live_match(111, quick()).expect("valid settings");
+    let mut active = live_match(111, quick()).expect("valid settings");
     give_home_control(&mut idle);
     give_home_control(&mut active);
     idle.step(Input::default()).expect("idle step");
@@ -510,8 +582,8 @@ fn kick_event_playback_is_included_in_deterministic_match_hashes() {
         .expect("start playback");
     assert_ne!(idle.state_hash(), active.state_hash());
 
-    let mut a = Match::new(111, quick()).expect("valid settings");
-    let mut b = Match::new(111, quick()).expect("valid settings");
+    let mut a = live_match(111, quick()).expect("valid settings");
+    let mut b = live_match(111, quick()).expect("valid settings");
     give_home_control(&mut a);
     give_home_control(&mut b);
     let contact_steps = kick_contact_steps(&a);
@@ -529,7 +601,7 @@ fn kick_event_playback_is_included_in_deterministic_match_hashes() {
 
 #[test]
 fn controlled_player_switch_cancels_an_in_progress_kick() {
-    let mut game = Match::new(112, quick()).expect("valid settings");
+    let mut game = live_match(112, quick()).expect("valid settings");
     give_home_control(&mut game);
     let original = game.controlled_player;
     let input = Input {
@@ -553,7 +625,7 @@ fn controlled_player_switch_cancels_an_in_progress_kick() {
 
 #[test]
 fn active_kick_animation_exposes_player_and_elapsed_time_until_clip_completion() {
-    let mut game = Match::new(113, quick()).expect("valid settings");
+    let mut game = live_match(113, quick()).expect("valid settings");
     give_home_control(&mut game);
     let player_id = game.controlled().expect("controlled player").id;
     let input = Input {
@@ -576,7 +648,7 @@ fn active_kick_animation_exposes_player_and_elapsed_time_until_clip_completion()
 
 #[test]
 fn valid_goal_triggers_a_damped_net_ripple() {
-    let mut game = Match::new(107, quick()).expect("valid settings");
+    let mut game = live_match(107, quick()).expect("valid settings");
     let field_x = game.settings.field_length * 0.5;
     game.ball.position = Vec3::new(field_x - 0.1, 0.0, 1.0);
     game.ball.velocity = Vec3::new(16.0, 0.0, 0.0);
@@ -603,7 +675,7 @@ fn valid_goal_triggers_a_damped_net_ripple() {
 
 #[test]
 fn outside_frame_or_above_bar_does_not_score() {
-    let mut outside = Match::new(101, quick()).expect("valid settings");
+    let mut outside = live_match(101, quick()).expect("valid settings");
     let field_x = outside.settings.field_length * 0.5;
     outside.ball.position = Vec3::new(field_x - 0.1, outside.settings.goal_width * 0.5 + 0.2, 1.0);
     outside.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
@@ -611,7 +683,7 @@ fn outside_frame_or_above_bar_does_not_score() {
     assert_eq!(outside.stats.goals, 0);
     assert_eq!(outside.nets[0].energy(), 0.0);
 
-    let mut above = Match::new(102, quick()).expect("valid settings");
+    let mut above = live_match(102, quick()).expect("valid settings");
     let field_x = above.settings.field_length * 0.5;
     above.ball.position = Vec3::new(field_x - 0.1, 0.0, above.settings.goal_height + 0.3);
     above.ball.velocity = Vec3::new(35.0, 0.0, 0.0);
@@ -622,7 +694,7 @@ fn outside_frame_or_above_bar_does_not_score() {
 
 #[test]
 fn teams_clock_and_control_contract() {
-    let mut game = Match::new(
+    let mut game = live_match(
         5,
         Settings {
             half_seconds: 0.05,
@@ -655,7 +727,7 @@ fn halftime_switches_ends_and_starts_second_half_with_away_possession() {
         half_seconds: 0.05,
         ..quick()
     };
-    let mut game = Match::new(145, settings).expect("valid settings");
+    let mut game = live_match(145, settings).expect("valid settings");
     let mut twin = game.clone();
     while game.phase == MatchPhase::FirstHalf {
         game.step(Input::default()).expect("reach halftime");
@@ -693,7 +765,7 @@ fn halftime_switches_ends_and_starts_second_half_with_away_possession() {
 
 #[test]
 fn goal_and_restart_awards_follow_switched_attacking_ends() {
-    let mut game = Match::new(
+    let mut game = live_match(
         146,
         Settings {
             half_seconds: 0.05,
@@ -712,7 +784,7 @@ fn goal_and_restart_awards_follow_switched_attacking_ends() {
     assert_eq!(game.stats.home_goals, 0);
     assert_eq!(game.stats.away_goals, 1);
 
-    let mut restart = Match::new(147, quick()).expect("valid settings");
+    let mut restart = live_match(147, quick()).expect("valid settings");
     restart.switched_ends = true;
     restart.last_touch = Some(Possession {
         side: Side::Away,
@@ -732,7 +804,7 @@ fn goal_and_restart_awards_follow_switched_attacking_ends() {
 
 #[test]
 fn fixed_dt_is_enforced_and_rng_is_reproducible() {
-    let mut game = Match::new(1, quick()).expect("valid settings");
+    let mut game = live_match(1, quick()).expect("valid settings");
     assert_eq!(
         game.step_dt(Input::default(), 0.02),
         Err(SimError::InvalidTimestep)
@@ -746,7 +818,7 @@ fn fixed_dt_is_enforced_and_rng_is_reproducible() {
 
 #[test]
 fn sprint_drains_stamina_and_standing_recovers_it() {
-    let mut game = Match::new(120, quick()).expect("valid settings");
+    let mut game = live_match(120, quick()).expect("valid settings");
     let controlled = game.controlled_player;
     assert!(game
         .home
@@ -772,7 +844,7 @@ fn sprint_drains_stamina_and_standing_recovers_it() {
 
 #[test]
 fn nonsprint_movement_drains_stamina() {
-    let mut game = Match::new(123, quick()).expect("valid settings");
+    let mut game = live_match(123, quick()).expect("valid settings");
     let controlled = game.controlled_player;
     game.home[controlled].stamina = 0.6;
     game.step(Input {
@@ -785,7 +857,7 @@ fn nonsprint_movement_drains_stamina() {
 
 #[test]
 fn pace_rating_changes_controlled_player_speed() {
-    let mut slow = Match::new(121, quick()).expect("valid settings");
+    let mut slow = live_match(121, quick()).expect("valid settings");
     let mut fast = slow.clone();
     let controlled = slow.controlled_player;
     slow.home[controlled].pace = 0;
@@ -804,7 +876,7 @@ fn pace_rating_changes_controlled_player_speed() {
 
 #[test]
 fn goalkeeper_targets_defending_goal_and_predicts_shot_crossing_for_both_sides() {
-    let game = Match::new(123, quick()).expect("valid settings");
+    let game = live_match(123, quick()).expect("valid settings");
     let home = gameplay::goalkeeper_target(
         &game.home[0],
         Vec3::new(-40.0, -0.5, game.ball.radius),
@@ -830,7 +902,7 @@ fn goalkeeper_targets_defending_goal_and_predicts_shot_crossing_for_both_sides()
 
 #[test]
 fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
-    let mut game = Match::new(124, quick()).expect("valid settings");
+    let mut game = live_match(124, quick()).expect("valid settings");
     let keeper = game.home[0].id;
     let keeper_start = Vec3::new(-45.0, 0.0, 0.0);
     game.home[0].position = keeper_start;
@@ -860,7 +932,7 @@ fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
 
 #[test]
 fn outfield_ai_sprints_on_a_nearby_chase_only_when_stamina_is_available() {
-    let mut fresh = Match::new(125, quick()).expect("valid settings");
+    let mut fresh = live_match(125, quick()).expect("valid settings");
     let mut tired = fresh.clone();
     for game in [&mut fresh, &mut tired] {
         game.ball.position = Vec3::new(0.0, 0.0, game.ball.radius);
@@ -884,7 +956,7 @@ fn outfield_ai_sprints_on_a_nearby_chase_only_when_stamina_is_available() {
 
 #[test]
 fn stamina_is_bounded_finite_and_included_in_state_hash() {
-    let mut game = Match::new(122, quick()).expect("valid settings");
+    let mut game = live_match(122, quick()).expect("valid settings");
     let initial_hash = game.state_hash();
     game.home[0].stamina = 0.5;
     assert_ne!(game.state_hash(), initial_hash);
@@ -900,7 +972,7 @@ fn stamina_is_bounded_finite_and_included_in_state_hash() {
 
 #[test]
 fn full_ball_must_clear_the_touchline_before_restart() {
-    let mut game = Match::new(130, quick()).expect("valid settings");
+    let mut game = live_match(130, quick()).expect("valid settings");
     let field_y = game.settings.field_width * 0.5;
     game.ball.position = Vec3::new(0.0, field_y - 0.05, game.ball.radius);
     game.ball.velocity = Vec3::new(0.0, 10.0, 0.0);
@@ -926,7 +998,7 @@ fn high_speed_touchline_exit_awards_one_throw_in_and_pauses_match_clock() {
         half_seconds: 0.05,
         ..quick()
     };
-    let mut game = Match::new(131, settings).expect("valid settings");
+    let mut game = live_match(131, settings).expect("valid settings");
     let field_y = game.settings.field_width * 0.5;
     game.half_time = 0.04;
     game.ball.position = Vec3::new(0.0, field_y - 0.1, game.ball.radius);
@@ -982,7 +1054,7 @@ fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
         (false, Side::Home, RestartKind::Corner, Side::Away),
     ];
     for (positive_x, last_touch_side, expected_kind, expected_team) in cases {
-        let mut game = Match::new(132, quick()).expect("valid settings");
+        let mut game = live_match(132, quick()).expect("valid settings");
         let field_x = game.settings.field_length * 0.5;
         let direction = if positive_x { 1.0 } else { -1.0 };
         let outside_post_y = game.settings.goal_width * 0.5 + 0.5;
@@ -1014,6 +1086,7 @@ fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
                 assert_eq!(game.stats.corners, 1);
                 assert_eq!(game.stats.goal_kicks, 0);
             }
+            RestartKind::KickOff => panic!("goal-line exit cannot become a kick-off"),
             RestartKind::ThrowIn => panic!("goal-line exit cannot become a throw-in"),
         }
     }
@@ -1021,7 +1094,7 @@ fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
 
 #[test]
 fn last_touch_restart_award_and_countdown_are_included_in_state_hash() {
-    let base = Match::new(133, quick()).expect("valid settings");
+    let base = live_match(133, quick()).expect("valid settings");
     let base_hash = base.state_hash();
 
     let mut touched = base.clone();
@@ -1049,7 +1122,7 @@ fn last_touch_restart_award_and_countdown_are_included_in_state_hash() {
 
 #[test]
 fn physical_player_deflection_updates_last_touch() {
-    let mut game = Match::new(134, quick()).expect("valid settings");
+    let mut game = live_match(134, quick()).expect("valid settings");
     let player_id = game.home[0].id;
     let player_position = game.home[0].position;
     game.last_touch = Some(Possession {

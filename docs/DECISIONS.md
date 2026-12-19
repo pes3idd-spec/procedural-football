@@ -67,6 +67,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Stop the simulation on the first-half boundary in `HalfTime`; begin the second half on the next fixed-step call. Flip each player's position, velocity and formation anchor across the pitch, reset the ball at midfield, and give the nearest Away player simplified restart possession. Hash the switched-end flag and use each team's current attack direction for AI positioning, keeper positioning, keyboard shots, goal attribution and goal-line restart awards. This implements deterministic side switching, not a first-half kickoff procedure, a referee sequence, or a full restart animation/release flow; the halftime break is currently one simulation step.
 
+### M5 opening kickoff slice
+
+- Start the match with a 60-fixed-tick kickoff setup. Put Home player ID 9 (the controlled forward) at midfield and place every other player in their own half at least 9.4 m from the spot, outside the 9.15 m center circle. Keep the ball at midfield and pause the match clock until the setup ends; then assign kickoff possession to the nearest Home player, which is the designated taker. Kickoff is represented as a restart but is not counted as a throw-in, corner or goal kick. The user starts the first pass or shot through the existing authored `ball_contact` event. This closes only the opening setup: there is no second-half Away kickoff sequence, throw-in animation/throw action, dedicated corner/goal-kick release, or referee whistle flow yet.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
