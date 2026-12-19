@@ -1718,6 +1718,7 @@ fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
             RestartKind::DirectFreeKick => {
                 panic!("goal-line exit cannot become a direct free kick")
             }
+            RestartKind::Penalty => panic!("goal-line exit cannot become a penalty"),
         }
     }
 }
@@ -1928,28 +1929,61 @@ fn direct_free_kick_releases_after_countdown_and_tackle_state_is_hashed() {
 }
 
 #[test]
-fn slide_tackle_inside_penalty_area_is_not_misclassified_as_a_direct_free_kick() {
-    let mut game = live_match(2103, quick()).expect("valid settings");
-    let carrier = Possession {
-        side: Side::Away,
-        player_id: 9,
-    };
-    game.controlled_player = 9;
-    game.home[9].position = Vec3::new(-38.0, 0.0, 0.0);
-    game.home[9].velocity = Vec3::ZERO;
-    game.away[9].position = Vec3::new(-39.2, 0.0, 0.0);
-    game.away[9].velocity = Vec3::ZERO;
-    game.possession = Some(carrier);
-    game.ball.position = Vec3::new(-39.78, 0.0, game.ball.radius);
-    game.ball.velocity = Vec3::ZERO;
+fn slide_tackle_inside_penalty_area_awards_and_releases_a_penalty_in_both_directions() {
+    for (switched_ends, direction) in [(false, -1.0), (true, 1.0)] {
+        let mut game = live_match(2103, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        let carrier = Possession {
+            side: Side::Away,
+            player_id: 9,
+        };
+        game.controlled_player = 9;
+        game.home[9].position = Vec3::new(direction * 38.0, 0.0, 0.0);
+        game.home[9].velocity = Vec3::ZERO;
+        game.away[9].position = Vec3::new(direction * 39.2, 0.0, 0.0);
+        game.away[9].velocity = Vec3::ZERO;
+        game.possession = Some(carrier);
+        game.ball.position = Vec3::new(direction * 39.78, 0.0, game.ball.radius);
+        game.ball.velocity = Vec3::ZERO;
 
-    game.step(Input {
-        slide_tackle: true,
-        ..Input::default()
-    })
-    .expect("defer penalty-area foul until penalty rules exist");
+        let slide = Input {
+            slide_tackle: true,
+            ..Input::default()
+        };
+        let mut twin = game.clone();
+        game.step(slide).expect("call in-box slide-tackle foul");
+        twin.step(slide)
+            .expect("repeat the in-box slide-tackle foul");
+        assert_eq!(game.state_hash(), twin.state_hash());
 
-    assert!(game.restart.is_none());
-    assert_eq!(game.stats.home_fouls, 0);
-    assert_eq!(game.stats.direct_free_kicks, 0);
+        let restart = game.restart.expect("penalty countdown");
+        assert_eq!(restart.kind, RestartKind::Penalty);
+        assert_eq!(restart.awarded_to, Side::Away);
+        assert_eq!(
+            restart.position,
+            Vec3::new(direction * 41.5, 0.0, game.ball.radius)
+        );
+        assert_eq!(game.stats.home_fouls, 1);
+        assert_eq!(game.stats.away_fouls, 0);
+        assert_eq!(game.stats.penalties, 1);
+        assert_eq!(game.stats.direct_free_kicks, 0);
+        assert_eq!(game.possession, None);
+
+        for _ in 0..RESTART_PAUSE_TICKS {
+            game.step(Input::default())
+                .expect("finish penalty countdown");
+        }
+        assert!(game.restart.is_none());
+        assert!(game.pending_restart.is_some());
+        game.step(Input::default())
+            .expect("Away AI releases the penalty");
+        assert!(game.pending_restart.is_none());
+        assert_eq!(game.last_touch, Some(carrier));
+        assert_eq!(game.ball.velocity.x.signum(), direction);
+        assert!(game.ball.velocity.x.abs() > 26.0);
+
+        let mut changed = game.clone();
+        changed.stats.penalties += 1;
+        assert_ne!(changed.state_hash(), game.state_hash());
+    }
 }

@@ -53,12 +53,12 @@ impl Match {
                 self.win_tackle(tackler);
                 return true;
             }
-            if !self.inside_penalty_area(carrier.side, self.ball.position) {
+            if self.inside_penalty_area(carrier.side, self.ball.position) {
+                self.award_penalty(tackler, carrier, input);
+            } else {
                 self.award_direct_free_kick(tackler, carrier, self.ball.position, input);
-                return true;
             }
-            // Penalties are not implemented yet; do not mislabel an in-box foul as a free kick.
-            return false;
+            return true;
         }
 
         if tackle_edge
@@ -94,14 +94,7 @@ impl Match {
         position: Vec3,
         input: Input,
     ) {
-        match fouler.side {
-            Side::Home => {
-                self.stats.home_fouls = self.stats.home_fouls.saturating_add(1);
-            }
-            Side::Away => {
-                self.stats.away_fouls = self.stats.away_fouls.saturating_add(1);
-            }
-        }
+        self.record_foul(fouler);
         self.last_touch = Some(victim);
         let field_x = self.settings.field_length * 0.5;
         let field_y = self.settings.field_width * 0.5;
@@ -116,5 +109,28 @@ impl Match {
             restart_position,
             input,
         );
+    }
+
+    fn award_penalty(&mut self, fouler: Possession, victim: Possession, input: Input) {
+        self.record_foul(fouler);
+        self.last_touch = Some(victim);
+        let penalty_mark = self.settings.field_length * 0.5 - 11.0;
+        let position = Vec3::new(
+            self.attacking_sign(victim.side) * penalty_mark,
+            0.0,
+            self.ball.radius,
+        );
+        self.start_dead_ball_restart(RestartKind::Penalty, victim.side, position, input);
+    }
+
+    fn record_foul(&mut self, fouler: Possession) {
+        match fouler.side {
+            Side::Home => {
+                self.stats.home_fouls = self.stats.home_fouls.saturating_add(1);
+            }
+            Side::Away => {
+                self.stats.away_fouls = self.stats.away_fouls.saturating_add(1);
+            }
+        }
     }
 }

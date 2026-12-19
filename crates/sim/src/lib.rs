@@ -79,6 +79,8 @@ pub enum RestartKind {
     IndirectFreeKick,
     /// Direct free kick awarded after a foul outside the penalty area.
     DirectFreeKick,
+    /// Penalty kick awarded after a foul inside the penalty area.
+    Penalty,
 }
 
 /// Current restart award and the remaining deterministic dead-ball countdown.
@@ -259,6 +261,8 @@ pub struct Statistics {
     pub away_fouls: u32,
     /// Direct free kicks awarded after a foul.
     pub direct_free_kicks: u32,
+    /// Penalty kicks awarded after a foul inside the penalty area.
+    pub penalties: u32,
 }
 
 /// Errors returned for invalid match configuration or stepping.
@@ -559,6 +563,9 @@ impl Match {
             }
             RestartKind::DirectFreeKick => {
                 self.stats.direct_free_kicks = self.stats.direct_free_kicks.saturating_add(1);
+            }
+            RestartKind::Penalty => {
+                self.stats.penalties = self.stats.penalties.saturating_add(1);
             }
         }
         self.possession = None;
@@ -922,6 +929,7 @@ impl Match {
                         RestartKind::GoalKick => 3,
                         RestartKind::IndirectFreeKick => 5,
                         RestartKind::DirectFreeKick => 6,
+                        RestartKind::Penalty => 7,
                     },
                 );
                 add(&mut h, restart.awarded_to.index() as u64);
@@ -1008,6 +1016,7 @@ impl Match {
         add(&mut h, self.stats.home_fouls as u64);
         add(&mut h, self.stats.away_fouls as u64);
         add(&mut h, self.stats.direct_free_kicks as u64);
+        add(&mut h, self.stats.penalties as u64);
         add(&mut h, self.controlled_player as u64);
         for value in self.kick_controller.hash_values() {
             add(&mut h, value);
