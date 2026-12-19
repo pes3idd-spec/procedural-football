@@ -24,6 +24,31 @@ fn live_match(seed: u64, settings: Settings) -> Result<Match, SimError> {
     Ok(game)
 }
 
+fn stage_missed_slide_foul(game: &mut Match, foul_x: f32) {
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.restart = None;
+    game.pending_restart = None;
+    game.pending_advantage = None;
+    game.goal_pause = 0;
+    game.controlled_player = 9;
+    game.switch_latched = false;
+    game.tackle_latched = false;
+    game.slide_tackle_latched = false;
+    game.home[9].position = Vec3::new(foul_x + 1.73, 0.0, 0.0);
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(foul_x + 0.58, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.last_touch = Some(carrier);
+    game.pending_pass = None;
+    game.ball.position = Vec3::new(foul_x, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+}
+
 fn give_home_control(game: &mut Match) {
     let index = game
         .controlled_player
@@ -2137,6 +2162,124 @@ fn late_slide_tackle_awards_a_direct_free_kick_and_stages_a_three_player_wall() 
             .collect::<Vec<_>>(),
         wall_positions
     );
+}
+
+#[test]
+fn second_missed_slide_caution_sends_off_for_direct_advantage_and_penalty_outcomes() {
+    let mut first_caution = live_match(2201, quick()).expect("valid settings");
+    let slide = Input {
+        slide_tackle: true,
+        ..Input::default()
+    };
+    stage_missed_slide_foul(&mut first_caution, -1.73);
+    first_caution
+        .step(slide)
+        .expect("record the first slide-tackle caution");
+    assert_eq!(first_caution.home[9].yellow_cards, 1);
+    assert!(!first_caution.home[9].sent_off);
+    assert_eq!(first_caution.stats.home_yellow_cards, 1);
+    assert_eq!(first_caution.stats.home_red_cards, 0);
+
+    for (foul_x, expected_restart) in [
+        (-1.73, Some(RestartKind::DirectFreeKick)),
+        (-15.0, None),
+        (-40.0, Some(RestartKind::Penalty)),
+    ] {
+        let mut game = first_caution.clone();
+        stage_missed_slide_foul(&mut game, foul_x);
+        let mut replay = game.clone();
+        game.step(slide)
+            .expect("record the second slide-tackle caution");
+        replay
+            .step(slide)
+            .expect("repeat second caution deterministically");
+
+        assert!(game.home[9].sent_off);
+        assert_eq!(game.home[9].yellow_cards, 2);
+        assert_eq!(game.home[9].velocity, Vec3::ZERO);
+        assert_eq!(game.stats.home_fouls, 2);
+        assert_eq!(game.stats.home_yellow_cards, 2);
+        assert_eq!(game.stats.home_red_cards, 1);
+        assert_eq!(game.stats.away_yellow_cards, 0);
+        assert_eq!(game.stats.away_red_cards, 0);
+        assert_eq!(game.controlled().map(|player| player.id), Some(10));
+        match expected_restart {
+            Some(kind) => assert_eq!(game.restart.map(|restart| restart.kind), Some(kind)),
+            None => {
+                assert!(game.restart.is_none());
+                assert!(game.pending_advantage.is_some());
+            }
+        }
+        assert_eq!(game.state_hash(), replay.state_hash());
+
+        let mut changed = game.clone();
+        changed.home[9].sent_off = false;
+        assert_ne!(game.state_hash(), changed.state_hash());
+        let mut changed = game.clone();
+        changed.stats.home_red_cards = 0;
+        assert_ne!(game.state_hash(), changed.state_hash());
+    }
+}
+
+#[test]
+fn sent_off_player_cannot_tackle_move_receive_or_take_a_restart() {
+    let mut game = live_match(2202, quick()).expect("valid settings");
+    let slide = Input {
+        slide_tackle: true,
+        ..Input::default()
+    };
+    stage_missed_slide_foul(&mut game, -1.73);
+    game.step(slide).expect("record the first caution");
+    stage_missed_slide_foul(&mut game, -1.73);
+    game.step(slide).expect("dismiss the repeat offender");
+    assert!(game.home[9].sent_off);
+
+    stage_missed_slide_foul(&mut game, -1.73);
+    let fouls_before = game.stats.home_fouls;
+    let yellows_before = game.stats.home_yellow_cards;
+    let reds_before = game.stats.home_red_cards;
+    game.step(slide)
+        .expect("dismissed player cannot commit another tackle foul");
+    assert_eq!(game.stats.home_fouls, fouls_before);
+    assert_eq!(game.stats.home_yellow_cards, yellows_before);
+    assert_eq!(game.stats.home_red_cards, reds_before);
+
+    let dismissed_position = game.home[9].position;
+    game.controlled_player = 9;
+    game.switch_latched = false;
+    game.step(Input {
+        movement: Vec3::Y,
+        switch_player: true,
+        ..Input::default()
+    })
+    .expect("cycle selection past sent-off player");
+    assert_eq!(game.controlled().map(|player| player.id), Some(10));
+    assert_eq!(game.home[9].position, dismissed_position);
+    assert_eq!(game.home[9].velocity, Vec3::ZERO);
+
+    for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+        if !player.sent_off {
+            player.position = Vec3::new(25.0, 30.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+    }
+    game.possession = None;
+    game.pending_pass = None;
+    game.ball.position = dismissed_position + Vec3::X * 0.2 + Vec3::Z * game.ball.radius;
+    game.ball.velocity = Vec3::ZERO;
+    let ball_before = game.ball.position;
+    game.resolve_player_ball_collisions(Input::default());
+    assert_eq!(game.possession, None);
+    assert_eq!(game.ball.position, ball_before);
+
+    game.possession = Some(Possession {
+        side: Side::Home,
+        player_id: 9,
+    });
+    game.sync_possession_ball();
+    assert_eq!(game.possession, None);
+    game.assign_restart_possession(Side::Home, ball_before);
+    assert_ne!(game.possession.expect("active restart taker").player_id, 9);
 }
 
 #[test]

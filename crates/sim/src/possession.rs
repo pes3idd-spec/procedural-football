@@ -18,7 +18,7 @@ impl Match {
             Side::Away => &self.away,
         }
         .iter()
-        .find(|player| player.id == owner.player_id)
+        .find(|player| player.id == owner.player_id && !player.sent_off)
         .map(|player| (player.position, player.velocity));
         let Some((position, velocity)) = player_state else {
             self.possession = None;
@@ -51,6 +51,7 @@ impl Match {
                 .home
                 .iter()
                 .chain(self.away.iter())
+                .filter(|player| !player.sent_off)
                 .filter_map(|player| {
                     let offset = ball_position - player.position;
                     let distance = offset.length();
@@ -90,9 +91,15 @@ impl Match {
         for player_index in 0..total_players {
             let (side, player_id, player_position) = if player_index < self.home.len() {
                 let player = &self.home[player_index];
+                if player.sent_off {
+                    continue;
+                }
                 (player.side, player.id, player.position)
             } else {
                 let player = &self.away[player_index - self.home.len()];
+                if player.sent_off {
+                    continue;
+                }
                 (player.side, player.id, player.position)
             };
             let offset = self.ball.position - player_position;
@@ -154,6 +161,17 @@ impl Match {
     }
 
     pub(super) fn record_live_ball_touch(&mut self, touch: Possession, input: Input) -> bool {
+        let team = if touch.side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        if team
+            .iter()
+            .any(|player| player.id == touch.player_id && player.sent_off)
+        {
+            return true;
+        }
         if self.throw_in_taker == Some(touch) {
             self.last_touch = Some(touch);
             let field_x = self.settings.field_length * 0.5;
@@ -181,6 +199,7 @@ impl Match {
             .home
             .iter()
             .chain(self.away.iter())
+            .filter(|player| !player.sent_off)
             .filter_map(|player| {
                 let owner = Possession {
                     side: player.side,

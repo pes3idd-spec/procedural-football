@@ -178,6 +178,10 @@ impl Match {
             (Side::Away, &mut self.away, away_attack_sign),
         ] {
             for player in team.iter_mut() {
+                if player.sent_off {
+                    player.velocity = Vec3::ZERO;
+                    continue;
+                }
                 let desired = if team_side == Side::Home && player.id == controlled {
                     let mut move_dir = Vec3::new(input.movement.x, input.movement.y, 0.0);
                     if move_dir.length_squared() > 1.0 {
@@ -266,7 +270,7 @@ impl Match {
         };
         let mut last_defender = f32::NEG_INFINITY;
         let mut second_last_defender = f32::NEG_INFINITY;
-        for defender in defenders {
+        for defender in defenders.iter().filter(|player| !player.sent_off) {
             let progress = defender.position.x * attack_sign;
             if progress > last_defender {
                 second_last_defender = last_defender;
@@ -282,7 +286,7 @@ impl Match {
             &self.away
         };
         let mut candidates = 0u16;
-        for attacker in attackers {
+        for attacker in attackers.iter().filter(|player| !player.sent_off) {
             if attacker.id == passer_id || attacker.id >= u16::BITS as usize {
                 continue;
             }
@@ -307,7 +311,7 @@ impl Match {
             Side::Away => &self.away,
         }
         .iter()
-        .find(|player| player.id == player_id)
+        .find(|player| player.id == player_id && !player.sent_off)
         .map(|player| player.position);
         let Some(player_position) = player_position else {
             return;
@@ -356,7 +360,7 @@ impl Match {
                 };
                 teammates
                     .iter()
-                    .filter(|candidate| candidate.id != player_id)
+                    .filter(|candidate| !candidate.sent_off && candidate.id != player_id)
                     .min_by(|a, b| {
                         let distance_a = (a.position - player_position).length_squared();
                         let distance_b = (b.position - player_position).length_squared();

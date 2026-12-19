@@ -20,10 +20,20 @@ impl Match {
         if !tackle_edge && !slide_tackle_edge {
             return false;
         }
-        let Some(carrier) = self.possession.filter(|owner| owner.side == Side::Away) else {
+        let Some(carrier) = self.possession.filter(|owner| {
+            owner.side == Side::Away
+                && self
+                    .away
+                    .iter()
+                    .any(|player| player.id == owner.player_id && !player.sent_off)
+        }) else {
             return false;
         };
-        let Some(tackler) = self.home.get(self.controlled_player) else {
+        let Some(tackler) = self
+            .home
+            .get(self.controlled_player)
+            .filter(|player| !player.sent_off)
+        else {
             return false;
         };
         let tackler = Possession {
@@ -41,7 +51,7 @@ impl Match {
         let Some(tackler_position) = self
             .home
             .iter()
-            .find(|player| player.id == tackler.player_id)
+            .find(|player| player.id == tackler.player_id && !player.sent_off)
             .map(|player| player.position)
         else {
             return false;
@@ -150,41 +160,42 @@ impl Match {
         if !bookable_slide {
             return;
         }
-        let first_caution = match fouler.side {
-            Side::Home => self
-                .home
-                .iter_mut()
-                .find(|player| player.id == fouler.player_id)
-                .is_some_and(|player| {
-                    if player.yellow_cards == 0 {
-                        player.yellow_cards = 1;
-                        true
-                    } else {
-                        false
-                    }
-                }),
-            Side::Away => self
-                .away
-                .iter_mut()
-                .find(|player| player.id == fouler.player_id)
-                .is_some_and(|player| {
-                    if player.yellow_cards == 0 {
-                        player.yellow_cards = 1;
-                        true
-                    } else {
-                        false
-                    }
-                }),
+        let dismissed_now = {
+            let team = if fouler.side == Side::Home {
+                &mut self.home
+            } else {
+                &mut self.away
+            };
+            let Some(player) = team.iter_mut().find(|player| player.id == fouler.player_id) else {
+                return;
+            };
+            if player.sent_off || player.yellow_cards >= 2 {
+                return;
+            }
+            player.yellow_cards += 1;
+            let dismissed_now = player.yellow_cards == 2;
+            if dismissed_now {
+                player.sent_off = true;
+                player.velocity = Vec3::ZERO;
+            }
+            dismissed_now
         };
-        if first_caution {
-            match fouler.side {
-                Side::Home => {
-                    self.stats.home_yellow_cards = self.stats.home_yellow_cards.saturating_add(1);
-                }
-                Side::Away => {
-                    self.stats.away_yellow_cards = self.stats.away_yellow_cards.saturating_add(1);
+        match fouler.side {
+            Side::Home => {
+                self.stats.home_yellow_cards = self.stats.home_yellow_cards.saturating_add(1);
+                if dismissed_now {
+                    self.stats.home_red_cards = self.stats.home_red_cards.saturating_add(1);
                 }
             }
+            Side::Away => {
+                self.stats.away_yellow_cards = self.stats.away_yellow_cards.saturating_add(1);
+                if dismissed_now {
+                    self.stats.away_red_cards = self.stats.away_red_cards.saturating_add(1);
+                }
+            }
+        }
+        if dismissed_now {
+            self.ensure_controlled_home_player_active();
         }
     }
 

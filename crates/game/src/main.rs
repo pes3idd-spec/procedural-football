@@ -531,9 +531,12 @@ impl GameApp {
             return;
         }
         let active_kick = self.match_state.active_kick_animation();
-        self.players
-            .extend(self.match_state.home.iter().map(|player| {
-                PlayerFrame {
+        self.players.extend(
+            self.match_state
+                .home
+                .iter()
+                .filter(|player| !player.sent_off)
+                .map(|player| PlayerFrame {
                     position: player.position,
                     velocity: player.velocity,
                     team: 0,
@@ -544,11 +547,14 @@ impl GameApp {
                         .filter(|kick| kick.side == Side::Home && kick.player_id == player.id)
                         .map(|kick| kick.elapsed_seconds),
                     catalog_index: None,
-                }
-            }));
-        self.players
-            .extend(self.match_state.away.iter().map(|player| {
-                PlayerFrame {
+                }),
+        );
+        self.players.extend(
+            self.match_state
+                .away
+                .iter()
+                .filter(|player| !player.sent_off)
+                .map(|player| PlayerFrame {
                     position: player.position,
                     velocity: player.velocity,
                     team: 1,
@@ -559,8 +565,8 @@ impl GameApp {
                         .filter(|kick| kick.side == Side::Away && kick.player_id == player.id)
                         .map(|kick| kick.elapsed_seconds),
                     catalog_index: None,
-                }
-            }));
+                }),
+        );
     }
 
     fn make_hud(&mut self, width: u32, height: u32) {

@@ -110,13 +110,13 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Apply advantage only to a covered missed Home standing/slide tackle against an Away carrier when the foul occurs outside the penalty area and at least 10% of pitch length beyond midfield in the fouled side's attacking direction. Keep penalty-area fouls immediate penalties.
 - Continue play for 120 fixed ticks (2 seconds) while the fouled side has a chance to establish possession. If it does so within the window, clear the pending foul; otherwise, opponent possession, a boundary exit before advantage materializes, or timer expiry awards the direct free kick at the stored foul spot. Hash the pending foul and timer, and clear them on goal/dead-ball transitions.
-- This bounded heuristic keeps advantage deterministic without prematurely adding an unverified referee presentation or a sprawling law model. It does not cover other foul types, contexts outside the attacking-progress threshold, cards, dismissals or stoppage time; these remain M5 work.
+- This bounded heuristic keeps advantage deterministic without prematurely adding an unverified referee presentation or a sprawling law model. The advantage slice itself does not cover other foul types, contexts outside the attacking-progress threshold, carding or stoppage time; the separate missed-slide rule below now covers only second-yellow dismissal, while broader card/referee behavior remains M5 work.
 
-### M5 first-caution booking
+### M5 missed-slide caution and second-yellow dismissal
 
 - Treat a covered missed Home slide-tackle foul against an Away carrier as caution-worthy, whether it leads to advantage, a direct free kick or a penalty. Clean slide tackles and missed standing-tackle fouls do not receive this caution.
-- Record at most one yellow card per fouler for this heuristic during a match, with both the stable player booking flag/count and team totals included in the deterministic state hash.
-- Keep this as a narrow first-caution slice: second-yellow escalation, dismissals, straight red cards, other misconduct, Away AI tackle bookings and referee presentation remain open.
+- Record up to two yellow cards per fouler for this heuristic; the second caution sends the player off regardless of whether the foul yields advantage, a direct free kick or a penalty. Keep the roster slot and stable player ID, but exclude sent-off players from movement, selection, ball contact, offside, restart choice and rendering; after a controlled Home player is dismissed, select the next available teammate.
+- Hash player caution/dismissal state and team yellow/red totals. This remains limited to repeated covered missed-slide fouls; straight red cards, other misconduct, Away AI tackle bookings and card/referee presentation remain open.
 
 ### M5 bounded stoppage-time accounting
 

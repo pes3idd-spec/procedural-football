@@ -37,6 +37,9 @@ impl Match {
         };
         for (player_id, wall_position) in (1..=3).zip(wall_positions) {
             if let Some(player) = team.iter_mut().find(|player| player.id == player_id) {
+                if player.sent_off {
+                    continue;
+                }
                 player.position = wall_position;
                 player.velocity = Vec3::ZERO;
             }
@@ -55,7 +58,10 @@ impl Match {
         } else {
             &self.away
         };
-        if !team.iter().any(|player| player.id == owner.player_id) {
+        if !team
+            .iter()
+            .any(|player| player.id == owner.player_id && !player.sent_off)
+        {
             return;
         }
 

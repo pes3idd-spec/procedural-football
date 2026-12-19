@@ -163,8 +163,10 @@ pub struct Player {
     pub pace: u8,
     /// Remaining stamina, normalized to the inclusive range from 0 to 1.
     pub stamina: f32,
-    /// Whether this player has received the bounded missed-slide-tackle caution.
+    /// Number of cautions received under the bounded missed-slide-tackle rule.
     pub yellow_cards: u8,
+    /// Whether this player has been sent off after a second caution.
+    pub sent_off: bool,
     /// Whether this player is controlled by the user.
     pub human_controlled: bool,
 }
@@ -273,6 +275,10 @@ pub struct Statistics {
     pub home_yellow_cards: u32,
     /// Away yellow cards for covered missed slide-tackle fouls.
     pub away_yellow_cards: u32,
+    /// Home players dismissed after a second covered slide-tackle caution.
+    pub home_red_cards: u32,
+    /// Away players dismissed after a second covered slide-tackle caution.
+    pub away_red_cards: u32,
     /// Direct free kicks awarded after a foul.
     pub direct_free_kicks: u32,
     /// Penalty kicks awarded after a foul inside the penalty area.
@@ -436,6 +442,7 @@ impl Match {
                     pace: ((id * 13 + side.index() * 7) % 101) as u8,
                     stamina: 1.0,
                     yellow_cards: 0,
+                    sent_off: false,
                     human_controlled: side == Side::Home && id == 9,
                 });
             }
@@ -483,7 +490,27 @@ impl Match {
 
     /// Returns the home-team player currently controlled by the user.
     pub fn controlled(&self) -> Option<&Player> {
-        self.home.get(self.controlled_player)
+        self.home
+            .get(self.controlled_player)
+            .filter(|player| !player.sent_off)
+    }
+
+    fn next_active_home_index(&self) -> Option<usize> {
+        if self.home.is_empty() {
+            return None;
+        }
+        (1..=self.home.len())
+            .map(|offset| (self.controlled_player + offset) % self.home.len())
+            .find(|&index| !self.home[index].sent_off)
+    }
+
+    fn ensure_controlled_home_player_active(&mut self) {
+        if self.controlled().is_some() {
+            return;
+        }
+        if let Some(index) = self.next_active_home_index() {
+            self.controlled_player = index;
+        }
     }
 
     /// Returns whether a non-kickoff restart is waiting for a release action.
@@ -663,6 +690,9 @@ impl Match {
         let home_attack_sign = self.attacking_sign(Side::Home);
         let away_attack_sign = self.attacking_sign(Side::Away);
         for player in self.home.iter_mut().chain(self.away.iter_mut()) {
+            if player.sent_off {
+                continue;
+            }
             player.velocity = Vec3::ZERO;
             if player.side == side && player.id == 9 {
                 player.position = Vec3::ZERO;
@@ -711,7 +741,7 @@ impl Match {
             .home
             .iter()
             .chain(self.away.iter())
-            .filter(|player| player.side == side)
+            .filter(|player| player.side == side && !player.sent_off)
             .min_by(|first, second| {
                 first
                     .position
@@ -757,6 +787,9 @@ impl Match {
     fn start_second_half(&mut self, input: Input) {
         self.switched_ends = true;
         for player in self.home.iter_mut().chain(self.away.iter_mut()) {
+            if player.sent_off {
+                continue;
+            }
             player.position.x = -player.position.x;
             player.velocity.x = -player.velocity.x;
             player.home_position.x = -player.home_position.x;
@@ -871,7 +904,9 @@ impl Match {
             return Ok(());
         }
         if input.switch_player && !self.switch_latched {
-            self.controlled_player = (self.controlled_player + 1) % self.home.len();
+            if let Some(index) = self.next_active_home_index() {
+                self.controlled_player = index;
+            }
         }
         self.switch_latched = input.switch_player;
         self.update_players(input);
@@ -1037,6 +1072,7 @@ impl Match {
             add(&mut h, p.pace as u64);
             float(&mut h, p.stamina);
             add(&mut h, p.yellow_cards as u64);
+            add(&mut h, u64::from(p.sent_off));
         }
         for x in [
             self.ball.position.x,
@@ -1088,6 +1124,8 @@ impl Match {
         add(&mut h, self.stats.away_fouls as u64);
         add(&mut h, self.stats.home_yellow_cards as u64);
         add(&mut h, self.stats.away_yellow_cards as u64);
+        add(&mut h, self.stats.home_red_cards as u64);
+        add(&mut h, self.stats.away_red_cards as u64);
         add(&mut h, self.stats.direct_free_kicks as u64);
         add(&mut h, self.stats.penalties as u64);
         add(&mut h, self.controlled_player as u64);
