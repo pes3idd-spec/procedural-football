@@ -69,6 +69,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Count Home/Away body-block saves in `Statistics` and deterministic state hashing, and record the keeper as last touch so subsequent goal-line restarts use the correct award. Keeper contacts use the shared live-touch handler, including the restart double-touch restriction. Slow balls remain subject to ordinary possession control.
 - This is a deterministic, upright body-block approximation, not a glove catch, dive, rushing save, distribution decision, penalty-specific save, or keeper animation/IK. The contact radius, speed threshold and restitution are first-pass tuning values, not visually or empirically calibrated.
 
+### M5 AI goalkeeper goal-kick distribution
+
+- For an Away AI goal kick, ignore human directional input and choose a non-dismissed teammate ahead of the restart spot, 8–40 m away. Score candidates for a 26 m preferred range, distance from the nearest active defender, and forward progress; break ties by stable roster ID. Aim toward the chosen receiver's position predicted 0.6 s along its current velocity, with a straight-upfield fallback if no eligible receiver exists.
+- Keep the existing 24 m/s horizontal and 6 m/s upward launch profile. Home goal kicks remain user-aimed. This is one deterministic goal-kick distribution choice, not keeper throws, catches, dives, rushing, or a full distribution utility model.
+
 ### M5 halftime and end-switch slice
 
 - Stop the simulation on the first-half boundary in `HalfTime`; begin the second half on the next fixed-step call. Flip each player's position, velocity and formation anchor across the pitch, then use the Away 60-tick kickoff setup after the ends switch. Hash the switched-end flag and use each team's current attack direction for AI positioning, keeper positioning, keyboard shots, goal attribution and goal-line restart awards. The halftime break is currently one simulation step; referee sequencing and dedicated restart animation/release flows remain open.
