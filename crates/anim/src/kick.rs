@@ -2,7 +2,7 @@
 
 use glam::{Quat, Vec3};
 
-use crate::{AnimationError, AnimationEvent, Clip, Keyframe, Pose};
+use crate::{AnimationError, AnimationEvent, Clip, Keyframe, Pose, Skeleton};
 
 const PLAYER_BONE_COUNT: usize = 22;
 const PELVIS: usize = 1;
@@ -19,14 +19,19 @@ const RIGHT_FOOT: usize = 20;
 ///
 /// Times are in seconds. Joint rotations are specified in degrees here and converted
 /// to radians at authoring time. The named `ball_contact` marker is at 0.42 seconds.
-pub fn short_kick_clip() -> Clip {
+pub fn short_kick_clip(skeleton: &Skeleton) -> Result<Clip, AnimationError> {
+    if skeleton.bones.len() != PLAYER_BONE_COUNT {
+        return Err(AnimationError::InvalidSkeleton);
+    }
+    let bind_pose = skeleton.bind_pose();
     let mut clip = Clip {
         name: "short_kick_right".to_owned(),
         duration: 0.8,
         looping: false,
         keyframes: vec![
-            frame(0.0, &[]),
+            frame(&bind_pose, 0.0, &[]),
             frame(
+                &bind_pose,
                 0.18,
                 &[
                     (PELVIS, Vec3::new(0.0, -2.0, 0.0)),
@@ -41,6 +46,7 @@ pub fn short_kick_clip() -> Clip {
                 ],
             ),
             frame(
+                &bind_pose,
                 0.42,
                 &[
                     (PELVIS, Vec3::new(-3.0, -3.0, 0.0)),
@@ -55,6 +61,7 @@ pub fn short_kick_clip() -> Clip {
                 ],
             ),
             frame(
+                &bind_pose,
                 0.62,
                 &[
                     (PELVIS, Vec3::new(0.0, -1.0, 0.0)),
@@ -64,7 +71,7 @@ pub fn short_kick_clip() -> Clip {
                     (RIGHT_FOOT, Vec3::new(-12.0, 0.0, 0.0)),
                 ],
             ),
-            frame(0.8, &[]),
+            frame(&bind_pose, 0.8, &[]),
         ],
         events: vec![AnimationEvent {
             time: 0.42,
@@ -72,19 +79,20 @@ pub fn short_kick_clip() -> Clip {
         }],
     };
     clip.keyframes.shrink_to_fit();
-    clip
+    Ok(clip)
 }
 
-fn frame(time: f32, rotations_degrees: &[(usize, Vec3)]) -> Keyframe {
-    let mut pose = Pose::identity(PLAYER_BONE_COUNT);
+fn frame(bind_pose: &Pose, time: f32, rotations_degrees: &[(usize, Vec3)]) -> Keyframe {
+    let mut pose = bind_pose.clone();
     for &(bone, degrees) in rotations_degrees {
-        pose.bones[bone].rotation = Quat::from_euler(
+        let delta = Quat::from_euler(
             glam::EulerRot::XYZ,
             degrees.x.to_radians(),
             degrees.y.to_radians(),
             degrees.z.to_radians(),
         )
         .normalize();
+        pose.bones[bone].rotation = (pose.bones[bone].rotation * delta).normalize();
     }
     Keyframe { time, pose }
 }
@@ -125,7 +133,7 @@ impl EventCursor {
         } else {
             (self.elapsed + delta_seconds).min(duration)
         };
-        if !next.is_finite() {
+        if !next.is_finite() || (delta_seconds > 0.0 && next <= self.elapsed) {
             return Err(AnimationError::InvalidClip);
         }
         if next - self.elapsed > duration * 100_000.0 {
@@ -143,7 +151,11 @@ impl EventCursor {
                     }
                     while occurrence <= next {
                         crossed.push((occurrence, event.name.clone()));
-                        occurrence += duration;
+                        let advanced = occurrence + duration;
+                        if advanced <= occurrence {
+                            return Err(AnimationError::InvalidClip);
+                        }
+                        occurrence = advanced;
                     }
                 } else if event_time > from && event_time <= next {
                     crossed.push((event_time, event.name.clone()));
@@ -164,10 +176,88 @@ pub fn validate_kick_clip(clip: &Clip) -> Result<(), AnimationError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Bone, Transform};
+
+    fn realistic_player_skeleton() -> Skeleton {
+        let starts = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.9, 0.0),
+            Vec3::new(0.0, 1.02, 0.0),
+            Vec3::new(0.0, 1.2, 0.0),
+            Vec3::new(0.0, 1.43, 0.0),
+            Vec3::new(0.0, 1.56, 0.0),
+            Vec3::new(0.0, 1.4, 0.0),
+            Vec3::new(-0.18, 1.42, 0.0),
+            Vec3::new(-0.39, 1.2, 0.0),
+            Vec3::new(-0.52, 0.98, 0.0),
+            Vec3::new(-0.105, 0.91, 0.0),
+            Vec3::new(-0.12, 0.52, 0.0),
+            Vec3::new(-0.12, 0.12, 0.0),
+            Vec3::new(-0.12, 0.045, 0.15),
+            Vec3::new(0.0, 1.4, 0.0),
+            Vec3::new(0.18, 1.42, 0.0),
+            Vec3::new(0.39, 1.2, 0.0),
+            Vec3::new(0.52, 0.98, 0.0),
+            Vec3::new(0.105, 0.91, 0.0),
+            Vec3::new(0.12, 0.52, 0.0),
+            Vec3::new(0.12, 0.12, 0.0),
+            Vec3::new(0.12, 0.045, 0.15),
+        ];
+        let parents = [
+            None,
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(4),
+            Some(3),
+            Some(6),
+            Some(7),
+            Some(8),
+            Some(1),
+            Some(10),
+            Some(11),
+            Some(12),
+            Some(3),
+            Some(14),
+            Some(15),
+            Some(16),
+            Some(1),
+            Some(18),
+            Some(19),
+            Some(20),
+        ];
+        Skeleton::new(
+            starts
+                .iter()
+                .enumerate()
+                .map(|(i, start)| {
+                    let parent_start = parents[i].map_or(Vec3::ZERO, |parent| starts[parent]);
+                    let rotation = if i == RIGHT_FOOT {
+                        Quat::from_rotation_y(0.17)
+                    } else {
+                        Quat::IDENTITY
+                    };
+                    Bone {
+                        name: format!("joint_{i}"),
+                        parent: parents[i],
+                        bind: Transform {
+                            translation: *start - parent_start,
+                            rotation,
+                            ..Transform::default()
+                        },
+                        length: 0.1,
+                    }
+                })
+                .collect(),
+        )
+        .unwrap()
+    }
 
     #[test]
     fn authored_kick_is_valid_sampleable_and_has_contact_event() {
-        let clip = short_kick_clip();
+        let skeleton = realistic_player_skeleton();
+        let clip = short_kick_clip(&skeleton).expect("clip");
         validate_kick_clip(&clip).expect("valid authored clip");
         assert_eq!(clip.name, "short_kick_right");
         assert_eq!(
@@ -189,7 +279,8 @@ mod tests {
 
     #[test]
     fn event_cursor_uses_open_closed_interval_and_zero_delta_is_noop() {
-        let clip = short_kick_clip();
+        let skeleton = realistic_player_skeleton();
+        let clip = short_kick_clip(&skeleton).expect("clip");
         let mut cursor = EventCursor::default();
         assert!(cursor.advance(&clip, 0.0).expect("zero delta").is_empty());
         assert_eq!(
@@ -205,7 +296,8 @@ mod tests {
 
     #[test]
     fn looping_cursor_emits_chronologically_over_multiple_wraps() {
-        let mut clip = short_kick_clip();
+        let skeleton = realistic_player_skeleton();
+        let mut clip = short_kick_clip(&skeleton).expect("clip");
         clip.looping = true;
         let mut cursor = EventCursor::default();
         assert_eq!(
@@ -217,7 +309,8 @@ mod tests {
 
     #[test]
     fn cursor_rejects_invalid_deltas_without_mutating_time() {
-        let clip = short_kick_clip();
+        let skeleton = realistic_player_skeleton();
+        let clip = short_kick_clip(&skeleton).expect("clip");
         let mut cursor = EventCursor::default();
         assert_eq!(
             cursor.advance(&clip, -0.1),
@@ -231,8 +324,67 @@ mod tests {
     }
 
     #[test]
+    fn kick_uses_full_bind_pose_and_deforms_right_foot_without_collapse() {
+        let skeleton = realistic_player_skeleton();
+        let clip = short_kick_clip(&skeleton).expect("clip");
+        assert_eq!(clip.keyframes.first().unwrap().pose, skeleton.bind_pose());
+        assert_eq!(clip.keyframes.last().unwrap().pose, skeleton.bind_pose());
+        let mut palette = crate::SkinningPalette::new(&skeleton).unwrap();
+        let bind = skeleton.bind_pose();
+        palette.update_pose(&skeleton, &bind).unwrap();
+        let root = palette.joint_position(0).unwrap();
+        let bind_foot = palette.joint_position(RIGHT_FOOT).unwrap();
+        assert!(root.distance(bind_foot) > 0.05);
+        let contact = clip.sample(0.42).unwrap();
+        palette.update_pose(&skeleton, &contact).unwrap();
+        assert!(
+            palette
+                .joint_position(RIGHT_FOOT)
+                .unwrap()
+                .distance(bind_foot)
+                > 0.01
+        );
+        assert!(palette.joint_position(0).unwrap().distance(root) < 1.0e-5);
+    }
+
+    #[test]
+    fn kick_rejects_wrong_skeleton_size() {
+        let skeleton = Skeleton::new(vec![Bone {
+            name: "root".into(),
+            parent: None,
+            bind: Transform::default(),
+            length: 1.0,
+        }])
+        .unwrap();
+        assert_eq!(
+            short_kick_clip(&skeleton).err(),
+            Some(AnimationError::InvalidSkeleton)
+        );
+    }
+
+    #[test]
+    fn event_cursor_rejects_advances_that_cannot_progress_at_large_time() {
+        let skeleton = realistic_player_skeleton();
+        let mut clip = short_kick_clip(&skeleton).unwrap();
+        clip.looping = true;
+        let mut cursor = EventCursor { elapsed: 1.0e20 };
+        assert_eq!(
+            cursor.advance(&clip, 0.42),
+            Err(AnimationError::InvalidClip)
+        );
+        assert_eq!(cursor.elapsed(), 1.0e20);
+        let mut cursor = EventCursor::default();
+        assert_eq!(
+            cursor.advance(&clip, f64::MAX),
+            Err(AnimationError::InvalidClip)
+        );
+        assert_eq!(cursor.elapsed(), 0.0);
+    }
+
+    #[test]
     fn clip_validation_rejects_duplicate_keyframes() {
-        let mut clip = short_kick_clip();
+        let skeleton = realistic_player_skeleton();
+        let mut clip = short_kick_clip(&skeleton).expect("clip");
         clip.keyframes[2].time = clip.keyframes[1].time;
         assert_eq!(clip.validate(), Err(AnimationError::InvalidClip));
     }
