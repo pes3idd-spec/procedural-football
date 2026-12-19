@@ -999,6 +999,8 @@ fn goal_pause_awards_kickoff_to_the_conceding_side_in_both_half_directions() {
             Side::Away => assert_eq!(game.stats.away_goals, 1),
         }
         assert_eq!(game.pending_kickoff, Some(kickoff_side));
+        let expected_goal_pause = 60.0 * game.settings.fixed_dt;
+        assert!((game.stoppage_seconds - expected_goal_pause).abs() < 1.0e-6);
         let paused_clock = game.half_time;
         let mut twin = game.clone();
 
@@ -1016,6 +1018,9 @@ fn goal_pause_awards_kickoff_to_the_conceding_side_in_both_half_directions() {
         assert_eq!(kickoff.ticks_remaining, RESTART_PAUSE_TICKS);
         assert_eq!(game.ball.position, Vec3::new(0.0, 0.0, game.ball.radius));
         assert_eq!(game.pending_kickoff, None);
+        let expected_stoppage =
+            expected_goal_pause + RESTART_PAUSE_TICKS as f32 * game.settings.fixed_dt;
+        assert!((game.stoppage_seconds - expected_stoppage).abs() < 1.0e-6);
 
         for _ in 0..RESTART_PAUSE_TICKS {
             game.step(Input::default())
@@ -2378,6 +2383,96 @@ fn event_timed_kick_by_thrower_is_also_a_double_touch() {
     assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
     assert_eq!(restart.awarded_to, taker.side.opponent());
     assert_eq!(game.stats.indirect_free_kicks, 1);
+}
+
+#[test]
+fn non_kickoff_restarts_add_bounded_hashed_stoppage_time() {
+    let mut game = live_match(
+        3205,
+        Settings {
+            half_seconds: 10.0,
+            ..quick()
+        },
+    )
+    .expect("valid settings");
+    assert_eq!(game.stoppage_seconds, 0.0);
+
+    let restart_position = game.ball.position;
+    game.start_dead_ball_restart(
+        RestartKind::DirectFreeKick,
+        Side::Away,
+        restart_position,
+        Input::default(),
+    );
+    let pause_seconds = RESTART_PAUSE_TICKS as f32 * game.settings.fixed_dt;
+    assert!((game.stoppage_seconds - pause_seconds).abs() < 1.0e-6);
+
+    let twin = game.clone();
+    assert_eq!(game.state_hash(), twin.state_hash());
+    let mut changed = game.clone();
+    changed.stoppage_seconds = 0.0;
+    assert_ne!(game.state_hash(), changed.state_hash());
+
+    game.record_stoppage_pause(u16::MAX);
+    let maximum = game.settings.half_seconds * MAX_STOPPAGE_FRACTION;
+    assert!((game.stoppage_seconds - maximum).abs() < 1.0e-6);
+}
+
+#[test]
+fn stoppage_time_extends_period_and_resets_at_halftime() {
+    let half_seconds = 0.25;
+    let mut game = live_match(
+        3206,
+        Settings {
+            half_seconds,
+            ..quick()
+        },
+    )
+    .expect("valid settings");
+    let restart_position = Vec3::new(0.0, 0.0, game.ball.radius);
+    game.start_dead_ball_restart(
+        RestartKind::DirectFreeKick,
+        Side::Away,
+        restart_position,
+        Input::default(),
+    );
+    let allowance = game.stoppage_seconds;
+    let mut twin = game.clone();
+
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default()).expect("count down restart");
+        twin.step(Input::default())
+            .expect("count down deterministic twin restart");
+        assert_eq!(game.half_time, 0.0);
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+    assert!(game.restart.is_none());
+
+    game.step(Input::default())
+        .expect("Away releases the restart automatically");
+    twin.step(Input::default())
+        .expect("deterministic twin releases the restart");
+    assert_eq!(game.half_time, 0.0);
+    assert_eq!(game.state_hash(), twin.state_hash());
+
+    while game.phase == MatchPhase::FirstHalf {
+        game.step(Input::default())
+            .expect("play through added time");
+        twin.step(Input::default())
+            .expect("play through deterministic added time");
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+    assert_eq!(game.phase, MatchPhase::HalfTime);
+    assert!((game.half_time - (half_seconds + allowance)).abs() < 1.0e-6);
+
+    game.step(Input::default())
+        .expect("start second half with a fresh stoppage budget");
+    twin.step(Input::default())
+        .expect("start deterministic second half");
+    assert_eq!(game.phase, MatchPhase::SecondHalf);
+    assert_eq!(game.half_time, 0.0);
+    assert_eq!(game.stoppage_seconds, 0.0);
+    assert_eq!(game.state_hash(), twin.state_hash());
 }
 
 #[test]

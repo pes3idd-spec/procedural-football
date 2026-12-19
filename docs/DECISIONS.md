@@ -118,6 +118,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Record at most one yellow card per fouler for this heuristic during a match, with both the stable player booking flag/count and team totals included in the deterministic state hash.
 - Keep this as a narrow first-caution slice: second-yellow escalation, dismissals, straight red cards, other misconduct, Away AI tackle bookings and referee presentation remain open.
 
+### M5 bounded stoppage-time accounting
+
+- Credit each 60-tick non-kickoff dead-ball countdown, goal pause and post-goal kickoff setup toward a per-half added-play allowance. Keep the existing clock freeze during the pause; after regulation, allow live play until the earned allowance is used. Exclude the opening/second-half kickoff setup and the non-simulation wait for a human `R` release.
+- Cap the allowance at 10% of configured half duration, reset it at halftime, and include it in deterministic state hashing. This is a bounded deterministic substitute for the real-time stoppage measurement the current simulation does not have; it does not model referee discretion or a displayed `+N` clock.
+- Preserve full M5 gaps: other time-loss sources, broader card/referee behavior and the required two-half downloaded-executable acceptance remain incomplete.
+
 ### M5 throw-in release profile
 
 - Keep the throw-in restart spot on the touchline after whole-ball exit; retain the existing countdown, nearest-taker selection and staging about 0.5 m inside the touchline. Home uses a fresh `R` edge after the countdown and Away releases automatically.

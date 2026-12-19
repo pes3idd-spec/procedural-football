@@ -194,6 +194,7 @@ impl Match {
         self.pending_advantage = None;
         self.offside_candidates = [0; 2];
         self.goal_pause = 60;
+        self.record_stoppage_pause(self.goal_pause);
     }
 }
 

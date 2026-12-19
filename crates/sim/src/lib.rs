@@ -21,6 +21,7 @@ pub const PLAYERS_PER_TEAM: usize = 11;
 /// Default number of seconds per regulation half.
 pub const DEFAULT_HALF_SECONDS: f32 = 45.0 * 60.0;
 const RESTART_PAUSE_TICKS: u16 = 60;
+const MAX_STOPPAGE_FRACTION: f32 = 0.10;
 
 /// Side designation for a team or player.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -374,8 +375,10 @@ pub struct Match {
     pub phase: MatchPhase,
     /// Whether teams have switched attacking ends for the second half.
     switched_ends: bool,
-    /// Simulated time in the current half.
+    /// Simulated time in the current half, including added play.
     pub half_time: f32,
+    /// Bounded added-play allowance earned from dead-ball pauses this half.
+    stoppage_seconds: f32,
     /// Total fixed steps completed.
     pub steps: u64,
     /// Controlled home-team player ID.
@@ -464,6 +467,7 @@ impl Match {
             phase: MatchPhase::FirstHalf,
             switched_ends: false,
             half_time: 0.0,
+            stoppage_seconds: 0.0,
             steps: 0,
             controlled_player: 9,
             rng: Pcg32::new(seed, 0x853c49e6748fea9b),
@@ -558,6 +562,15 @@ impl Match {
         self.start_dead_ball_restart(kind, awarded_to, position, input);
     }
 
+    fn record_stoppage_pause(&mut self, ticks: u16) {
+        if !matches!(self.phase, MatchPhase::FirstHalf | MatchPhase::SecondHalf) {
+            return;
+        }
+        let maximum = self.settings.half_seconds * MAX_STOPPAGE_FRACTION;
+        let paused_seconds = ticks as f32 * self.settings.fixed_dt;
+        self.stoppage_seconds = (self.stoppage_seconds + paused_seconds).min(maximum);
+    }
+
     fn start_dead_ball_restart(
         &mut self,
         kind: RestartKind,
@@ -585,6 +598,9 @@ impl Match {
             RestartKind::Penalty => {
                 self.stats.penalties = self.stats.penalties.saturating_add(1);
             }
+        }
+        if kind != RestartKind::KickOff {
+            self.record_stoppage_pause(RESTART_PAUSE_TICKS);
         }
         self.possession = None;
         self.throw_in_taker = None;
@@ -756,6 +772,7 @@ impl Match {
         self.restart = None;
         self.phase = MatchPhase::SecondHalf;
         self.half_time = 0.0;
+        self.stoppage_seconds = 0.0;
         self.start_kickoff(Side::Away, input);
     }
 
@@ -791,18 +808,16 @@ impl Match {
         if !restart_active
             && (self.phase == MatchPhase::FirstHalf || self.phase == MatchPhase::SecondHalf)
         {
-            self.half_time += dt;
-            if self.half_time >= self.settings.half_seconds {
-                self.half_time = self.settings.half_seconds;
-                if self.pending_advantage.is_none() {
-                    self.phase = if self.phase == MatchPhase::FirstHalf {
-                        MatchPhase::HalfTime
-                    } else {
-                        MatchPhase::Finished
-                    };
-                    self.steps = self.steps.saturating_add(1);
-                    return Ok(());
-                }
+            let period_end = self.settings.half_seconds + self.stoppage_seconds;
+            self.half_time = (self.half_time + dt).min(period_end);
+            if self.half_time >= period_end && self.pending_advantage.is_none() {
+                self.phase = if self.phase == MatchPhase::FirstHalf {
+                    MatchPhase::HalfTime
+                } else {
+                    MatchPhase::Finished
+                };
+                self.steps = self.steps.saturating_add(1);
+                return Ok(());
             }
         }
         self.steps = self.steps.saturating_add(1);
@@ -816,6 +831,7 @@ impl Match {
             let _ = self.update_ball(dt, previous_ball_position);
             if self.goal_pause == 0 {
                 if let Some(awarded_to) = self.pending_kickoff.take() {
+                    self.record_stoppage_pause(RESTART_PAUSE_TICKS);
                     self.start_kickoff(awarded_to, input);
                     return Ok(());
                 }
@@ -948,6 +964,7 @@ impl Match {
                 .map_or(0, |side| side.index() as u64 + 1),
         );
         float(&mut h, self.half_time);
+        float(&mut h, self.stoppage_seconds);
         for (tag, restart) in [(1u64, self.restart), (2u64, self.pending_restart)] {
             if let Some(restart) = restart {
                 add(&mut h, tag);
