@@ -53,19 +53,16 @@ impl Match {
                 self.win_tackle(tackler);
                 return true;
             }
-            if self.inside_penalty_area(carrier.side, self.ball.position) {
-                self.award_penalty(tackler, carrier, input);
-            } else {
-                self.award_direct_free_kick(tackler, carrier, self.ball.position, input);
-            }
+            self.award_missed_tackle_foul(tackler, carrier, self.ball.position, input);
             return true;
         }
 
-        if tackle_edge
-            && player_distance <= STANDING_TACKLE_REACH
-            && ball_distance <= STANDING_TACKLE_REACH
-        {
-            self.win_tackle(tackler);
+        if tackle_edge && player_distance <= STANDING_TACKLE_REACH {
+            if ball_distance <= STANDING_TACKLE_REACH {
+                self.win_tackle(tackler);
+            } else {
+                self.award_missed_tackle_foul(tackler, carrier, self.ball.position, input);
+            }
             return true;
         }
         false
@@ -85,6 +82,20 @@ impl Match {
         let goal_distance =
             self.settings.field_length * 0.5 - position.x * self.attacking_sign(attacking_side);
         goal_distance <= PENALTY_AREA_DEPTH && position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+    }
+
+    fn award_missed_tackle_foul(
+        &mut self,
+        fouler: Possession,
+        victim: Possession,
+        position: Vec3,
+        input: Input,
+    ) {
+        if self.inside_penalty_area(victim.side, position) {
+            self.award_penalty(fouler, victim, input);
+        } else {
+            self.award_direct_free_kick(fouler, victim, position, input);
+        }
     }
 
     fn award_direct_free_kick(

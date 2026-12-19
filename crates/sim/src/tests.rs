@@ -1822,6 +1822,72 @@ fn standing_tackle_wins_the_ball_when_both_carrier_and_ball_are_reachable() {
 }
 
 #[test]
+fn missed_standing_tackle_outside_penalty_area_awards_a_direct_free_kick() {
+    let mut game = live_match(2104, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = 9;
+    game.home[9].position = Vec3::ZERO;
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(0.9, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(1.55, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    let mut twin = game.clone();
+    let tackle = Input {
+        tackle: true,
+        ..Input::default()
+    };
+
+    game.step(tackle)
+        .expect("call a close missed standing tackle outside the area");
+    twin.step(tackle)
+        .expect("repeat the missed standing tackle deterministically");
+
+    let restart = game.restart.expect("direct-free-kick countdown");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(game.stats.home_fouls, 1);
+    assert_eq!(game.stats.direct_free_kicks, 1);
+    assert_eq!(game.stats.penalties, 0);
+    assert_eq!(game.state_hash(), twin.state_hash());
+}
+
+#[test]
+fn missed_standing_tackle_inside_penalty_area_awards_a_penalty() {
+    let mut game = live_match(2105, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = 9;
+    game.home[9].position = Vec3::new(-38.0, 0.0, 0.0);
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(-39.0, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(-39.55, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.step(Input {
+        tackle: true,
+        ..Input::default()
+    })
+    .expect("call a close missed standing tackle inside the area");
+
+    let restart = game.restart.expect("penalty countdown");
+    assert_eq!(restart.kind, RestartKind::Penalty);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(restart.position, Vec3::new(-41.5, 0.0, game.ball.radius));
+    assert_eq!(game.stats.home_fouls, 1);
+    assert_eq!(game.stats.penalties, 1);
+    assert_eq!(game.stats.direct_free_kicks, 0);
+}
+
+#[test]
 fn late_slide_tackle_awards_a_direct_free_kick_and_stages_a_three_player_wall() {
     let mut game = live_match(2101, quick()).expect("valid settings");
     let carrier = Possession {
