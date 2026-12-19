@@ -61,7 +61,13 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 ### M5 goalkeeper positioning slice
 
-- Reserve stable roster ID 0 as the goalkeeper for each side. During AI movement, place the keeper 1.0 m in front of its defended goal line, track the ball's current lateral coordinate, and predict a goal-line crossing only when the ball is moving toward that goal and would arrive within 2.0 s. Clamp the target 0.5 m inside each post center and reuse ordinary acceleration, pace and stamina handling. This deterministic positioning-only slice does not implement keeper catches, dives, saves, rushing, distribution, dedicated animation/IK or goal-kick behavior; it is not full goalkeeper AI.
+- Reserve stable roster ID 0 as the goalkeeper for each side. During AI movement, place the keeper 1.0 m in front of its defended goal line, track the ball's current lateral coordinate, and predict a goal-line crossing only when the ball is moving toward that goal and would arrive within 2.0 s. Clamp the target 0.5 m inside each post center and reuse ordinary acceleration, pace and stamina handling. This positioning baseline only positions the keeper; the separate bounded body-block below adds a limited fast-shot deflection. Keeper catches, diving saves, rushing, distribution, dedicated animation/IK and goal-kick behavior remain incomplete, so this is not full goalkeeper AI.
+
+### M5 goalkeeper body-save slice
+
+- Reuse the existing swept closest-segment math to resolve fast (>8 m/s goalward X component) ball paths against the active keeper's upright body capsule (0.42 m radius, 0.35–1.85 m above the pitch). Push the ball to the capsule surface and apply a 0.35-restitution contact impulse; if any goalward velocity remains, reflect that component back into play. Skip dismissed keepers and balls already beyond the keeper's goal-side plane.
+- Count Home/Away body-block saves in `Statistics` and deterministic state hashing, and record the keeper as last touch so subsequent goal-line restarts use the correct award. A keeper's throw-in second-touch restriction still routes through the existing touch handler. Slow balls remain subject to ordinary possession control.
+- This is a deterministic, upright body-block approximation, not a glove catch, dive, rushing save, distribution decision, penalty-specific save, or keeper animation/IK. The contact radius, speed threshold and restitution are first-pass tuning values, not visually or empirically calibrated.
 
 ### M5 halftime and end-switch slice
 

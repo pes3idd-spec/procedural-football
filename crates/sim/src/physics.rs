@@ -1,6 +1,6 @@
 //! Ball integration, goal-frame contact, and swept scoring logic.
 
-use super::{Match, Side};
+use super::{Input, Match, Possession, Side};
 use glam::Vec3;
 
 const GOAL_FRAME_RADIUS: f32 = 0.06;
@@ -10,6 +10,11 @@ const MAGNUS_COEFFICIENT: f32 = 0.0003;
 const AIR_SPIN_DECAY: f32 = 0.08;
 const GOAL_NET_DEPTH: f32 = 2.2;
 const NET_RESTITUTION: f32 = 0.10;
+const GOALKEEPER_BODY_RADIUS: f32 = 0.42;
+const GOALKEEPER_BODY_BOTTOM: f32 = 0.35;
+const GOALKEEPER_BODY_TOP: f32 = 1.85;
+const MIN_GOALKEEPER_SAVE_SPEED: f32 = 8.0;
+const GOALKEEPER_SAVE_RESTITUTION: f32 = 0.35;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum BoundaryExit {
@@ -18,7 +23,12 @@ pub(super) enum BoundaryExit {
 }
 
 impl Match {
-    pub(super) fn update_ball(&mut self, dt: f32, previous_position: Vec3) -> Option<BoundaryExit> {
+    pub(super) fn update_ball(
+        &mut self,
+        dt: f32,
+        previous_position: Vec3,
+        input: Input,
+    ) -> Option<BoundaryExit> {
         let field_x = self.settings.field_length * 0.5;
         let field_y = self.settings.field_width * 0.5;
         let goal_half_width = self.settings.goal_width * 0.5;
@@ -89,6 +99,9 @@ impl Match {
             self.ball.spin = self.ball.spin.normalize() * max_spin;
         }
         self.ball.position.z = self.ball.position.z.clamp(ball_radius, goal_height + 15.0);
+        if self.resolve_goalkeeper_save(previous_position, input) && self.restart.is_some() {
+            return None;
+        }
         self.resolve_goal_net_contact(previous_position);
         find_out_of_play_crossing(
             previous_position,
@@ -97,6 +110,81 @@ impl Match {
             field_y,
             ball_radius,
         )
+    }
+
+    fn resolve_goalkeeper_save(&mut self, previous_position: Vec3, input: Input) -> bool {
+        if self.goal_pause > 0 {
+            return false;
+        }
+
+        for side in [Side::Home, Side::Away] {
+            let goal_direction = -self.attacking_sign(side);
+            if self.ball.velocity.x * goal_direction <= MIN_GOALKEEPER_SAVE_SPEED {
+                continue;
+            }
+            let keeper_position = match side {
+                Side::Home => &self.home,
+                Side::Away => &self.away,
+            }
+            .iter()
+            .find(|keeper| keeper.id == 0 && !keeper.sent_off)
+            .map(|keeper| keeper.position);
+            let Some(keeper_position) = keeper_position else {
+                continue;
+            };
+            if (previous_position.x - keeper_position.x) * goal_direction > 0.0 {
+                continue;
+            }
+
+            let capsule_start = keeper_position + Vec3::Z * GOALKEEPER_BODY_BOTTOM;
+            let capsule_end = keeper_position + Vec3::Z * GOALKEEPER_BODY_TOP;
+            let combined_radius = self.ball.radius + GOALKEEPER_BODY_RADIUS;
+            let (_, _, closest_ball, closest_body) = closest_segment_points(
+                previous_position,
+                self.ball.position,
+                capsule_start,
+                capsule_end,
+            );
+            let separation = closest_ball - closest_body;
+            if separation.length_squared() >= combined_radius * combined_radius {
+                continue;
+            }
+
+            let goal_direction_vector = Vec3::X * goal_direction;
+            let normal = if separation.length_squared() > 1.0e-10 {
+                separation.normalize()
+            } else {
+                -goal_direction_vector
+            };
+            self.ball.position = closest_ball + normal * combined_radius;
+            let owner = Possession { side, player_id: 0 };
+            if self.record_live_ball_touch(owner, input) {
+                return true;
+            }
+
+            self.pending_pass = None;
+            apply_contact_impulse(
+                &mut self.ball.velocity,
+                &mut self.ball.spin,
+                normal,
+                self.ball.radius,
+                GOALKEEPER_SAVE_RESTITUTION,
+            );
+            let remaining_goalward_speed = self.ball.velocity.dot(goal_direction_vector);
+            if remaining_goalward_speed > 0.0 {
+                self.ball.velocity -= goal_direction_vector * (1.35 * remaining_goalward_speed);
+            }
+            match side {
+                Side::Home => {
+                    self.stats.home_saves = self.stats.home_saves.saturating_add(1);
+                }
+                Side::Away => {
+                    self.stats.away_saves = self.stats.away_saves.saturating_add(1);
+                }
+            }
+            return true;
+        }
+        false
     }
 
     fn resolve_goal_net_contact(&mut self, previous_position: Vec3) {

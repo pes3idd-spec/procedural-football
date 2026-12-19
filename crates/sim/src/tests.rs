@@ -1348,6 +1348,81 @@ fn goalkeeper_target_stays_inside_posts_and_match_step_is_deterministic() {
 }
 
 #[test]
+fn goalkeeper_body_blocks_fast_goalward_shots_and_hashes_saves_for_both_ends() {
+    for (seed, keeper_side) in [(130, Side::Home), (131, Side::Away)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -game.attacking_sign(keeper_side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let keeper_position = Vec3::new(goal_line_x - goal_direction, 0.0, 0.0);
+        let keeper = match keeper_side {
+            Side::Home => &mut game.home[0],
+            Side::Away => &mut game.away[0],
+        };
+        keeper.position = keeper_position;
+        keeper.velocity = Vec3::ZERO;
+        game.ball.position = keeper_position - Vec3::X * goal_direction * 0.5 + Vec3::Z;
+        game.ball.velocity = Vec3::X * goal_direction * 24.0;
+        game.ball.spin = Vec3::ZERO;
+        game.possession = None;
+        game.pending_pass = None;
+        game.last_touch = None;
+        let mut twin = game.clone();
+
+        game.step(Input::default()).expect("keeper blocks the shot");
+        twin.step(Input::default())
+            .expect("deterministic twin blocks the shot");
+
+        assert_eq!(game.stats.goals, 0);
+        assert!(game.ball.velocity.dot(Vec3::X * goal_direction) < 0.0);
+        assert_eq!(
+            game.last_touch,
+            Some(Possession {
+                side: keeper_side,
+                player_id: 0
+            })
+        );
+        assert_eq!(game.state_hash(), twin.state_hash());
+        match keeper_side {
+            Side::Home => {
+                assert_eq!(game.stats.home_saves, 1);
+                assert_eq!(game.stats.away_saves, 0);
+                let mut without_save = game.clone();
+                without_save.stats.home_saves = 0;
+                assert_ne!(game.state_hash(), without_save.state_hash());
+            }
+            Side::Away => {
+                assert_eq!(game.stats.away_saves, 1);
+                assert_eq!(game.stats.home_saves, 0);
+                let mut without_save = game.clone();
+                without_save.stats.away_saves = 0;
+                assert_ne!(game.state_hash(), without_save.state_hash());
+            }
+        }
+    }
+}
+
+#[test]
+fn goalkeeper_does_not_block_a_shot_outside_body_reach() {
+    let mut game = live_match(132, quick()).expect("valid settings");
+    let field_half_length = game.settings.field_length * 0.5;
+    game.away[0].position = Vec3::new(field_half_length - 1.0, 0.0, 0.0);
+    game.away[0].velocity = Vec3::ZERO;
+    game.ball.position = Vec3::new(field_half_length - 1.5, 3.4, 1.0);
+    game.ball.velocity = Vec3::new(24.0, 0.0, 0.0);
+
+    for _ in 0..12 {
+        game.step(Input::default())
+            .expect("advance shot toward goal");
+        if game.stats.goals > 0 {
+            break;
+        }
+    }
+
+    assert_eq!(game.stats.home_goals, 1);
+    assert_eq!(game.stats.away_saves, 0);
+}
+
+#[test]
 fn outfield_ai_sprints_on_a_nearby_chase_only_when_stamina_is_available() {
     let mut fresh = live_match(125, quick()).expect("valid settings");
     let mut tired = fresh.clone();

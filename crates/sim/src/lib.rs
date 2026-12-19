@@ -249,6 +249,10 @@ pub struct Statistics {
     pub home_shots: u32,
     /// Away shots, including on-target and off-target shots.
     pub away_shots: u32,
+    /// Goalkeeper body-block saves made by Home.
+    pub home_saves: u32,
+    /// Goalkeeper body-block saves made by Away.
+    pub away_saves: u32,
     /// Home completed passes.
     pub home_passes: u32,
     /// Away completed passes.
@@ -861,7 +865,7 @@ impl Match {
             self.goal_pause -= 1;
             self.kick_controller.cancel_for_dead_ball(input);
             let previous_ball_position = self.ball.position;
-            let _ = self.update_ball(dt, previous_ball_position);
+            let _ = self.update_ball(dt, previous_ball_position, input);
             if self.goal_pause == 0 {
                 if let Some(awarded_to) = self.pending_kickoff.take() {
                     self.record_stoppage_pause(RESTART_PAUSE_TICKS);
@@ -954,7 +958,10 @@ impl Match {
             }
         }
         let previous_ball_position = self.ball.position;
-        let boundary_exit = self.update_ball(dt, previous_ball_position);
+        let boundary_exit = self.update_ball(dt, previous_ball_position, input);
+        if self.restart.is_some() {
+            return Ok(());
+        }
         if let Some(exit) = boundary_exit {
             let crossing = match exit {
                 physics::BoundaryExit::Touchline { crossing, .. }
@@ -1112,6 +1119,8 @@ impl Match {
         add(&mut h, self.stats.away_goals as u64);
         add(&mut h, self.stats.home_shots as u64);
         add(&mut h, self.stats.away_shots as u64);
+        add(&mut h, self.stats.home_saves as u64);
+        add(&mut h, self.stats.away_saves as u64);
         add(&mut h, self.stats.home_passes as u64);
         add(&mut h, self.stats.away_passes as u64);
         add(&mut h, self.stats.throw_ins as u64);
