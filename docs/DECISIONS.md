@@ -71,6 +71,10 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Start the match with a 60-fixed-tick kickoff setup. Put Home player ID 9 (the controlled forward) at midfield and place every other player in their own half at least 9.4 m from the spot, outside the 9.15 m center circle. Keep the ball at midfield and pause the match clock until the setup ends; then assign kickoff possession to the nearest Home player, which is the designated taker. Kickoff is represented as a restart but is not counted as a throw-in, corner or goal kick. The user starts the first pass or shot through the existing authored `ball_contact` event. This closes only the opening setup: there is no second-half Away kickoff sequence, throw-in animation/throw action, dedicated corner/goal-kick release, or referee whistle flow yet.
 
+### M5 limited AI kick-decision slice
+
+- When possession belongs to a non-human player, reuse the authored short-kick controller and apply the pass/shot only at `ball_contact`. Choose a shot for a non-goalkeeper within 22 m of the attacking goal and within 16 m of the pitch center; otherwise pass toward the nearest teammate. Track the correct team statistics and carry side identity through the active kick animation so both teams can render it. This makes the basic AI capable of moving and releasing the ball, but is not utility AI: pass lanes, pressure, dribble/clear choices, off-ball runs, difficulty and tactical team behavior remain out of scope.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

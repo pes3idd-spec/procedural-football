@@ -11,7 +11,7 @@ use audio::{AudioEngine, Sound};
 use glam::{Vec2, Vec3};
 use render::{FlyCamera, FrameScene, PlayerFrame, Renderer, SurfaceError};
 use serde::{Deserialize, Serialize};
-use sim::{Input, Match, MatchPhase, Settings};
+use sim::{Input, Match, MatchPhase, Settings, Side};
 use ui::UiCanvas;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -512,21 +512,25 @@ impl GameApp {
                     goalkeeper: player.id == 0,
                     controlled: player.id == self.match_state.controlled_player,
                     kick_time: active_kick
-                        .filter(|kick| kick.player_id == player.id)
+                        .filter(|kick| kick.side == Side::Home && kick.player_id == player.id)
                         .map(|kick| kick.elapsed_seconds),
                     catalog_index: None,
                 }
             }));
         self.players
-            .extend(self.match_state.away.iter().map(|player| PlayerFrame {
-                position: player.position,
-                velocity: player.velocity,
-                team: 1,
-                player_id: player.id,
-                goalkeeper: player.id == 0,
-                controlled: false,
-                kick_time: None,
-                catalog_index: None,
+            .extend(self.match_state.away.iter().map(|player| {
+                PlayerFrame {
+                    position: player.position,
+                    velocity: player.velocity,
+                    team: 1,
+                    player_id: player.id,
+                    goalkeeper: player.id == 0,
+                    controlled: false,
+                    kick_time: active_kick
+                        .filter(|kick| kick.side == Side::Away && kick.player_id == player.id)
+                        .map(|kick| kick.elapsed_seconds),
+                    catalog_index: None,
+                }
             }));
     }
 

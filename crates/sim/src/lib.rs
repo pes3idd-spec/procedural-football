@@ -150,6 +150,8 @@ pub struct Player {
 /// Active authored kick playback state exposed to the presentation layer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KickAnimationState {
+    /// Team side of the player whose kick clip is active.
+    pub side: Side,
     /// Stable ID of the player whose kick clip is active.
     pub player_id: usize,
     /// Elapsed clip-local time in seconds.
@@ -427,7 +429,8 @@ impl Match {
     pub fn active_kick_animation(&self) -> Option<KickAnimationState> {
         self.kick_controller
             .active_animation()
-            .map(|(player_id, elapsed_seconds)| KickAnimationState {
+            .map(|(side, player_id, elapsed_seconds)| KickAnimationState {
+                side,
                 player_id,
                 elapsed_seconds,
             })
@@ -676,13 +679,40 @@ impl Match {
         self.update_players(input);
         self.sync_possession_ball();
         let player_id = self.home[self.controlled_player.min(self.home.len() - 1)].id;
-        let has_control = self.can_control_ball_for_kick();
+        let user_owns_ball = self
+            .possession
+            .is_some_and(|owner| owner.side == Side::Home && owner.player_id == player_id);
+        let ai_owner = self.possession.filter(|_| !user_owns_ball);
+        let (kick_side, kick_player_id, kick_input, has_control) =
+            if let Some((side, player_id)) = self.kick_controller.contacted_owner() {
+                (side, player_id, input, false)
+            } else if let Some(owner) = ai_owner {
+                let action = self.ai_kick_action(owner.side, owner.player_id);
+                let kick_input = match action {
+                    gameplay::KickAction::Pass => Input {
+                        pass: true,
+                        ..Input::default()
+                    },
+                    gameplay::KickAction::Shot => Input {
+                        shoot: true,
+                        ..Input::default()
+                    },
+                };
+                (owner.side, owner.player_id, kick_input, true)
+            } else {
+                (
+                    Side::Home,
+                    player_id,
+                    input,
+                    self.can_control_ball_for_kick(),
+                )
+            };
         let contact = self
             .kick_controller
-            .advance(input, player_id, has_control, dt)
+            .advance(kick_input, kick_side, kick_player_id, has_control, dt)
             .map_err(|_| SimError::InvalidAnimation)?;
         if let Some(action) = contact {
-            self.apply_kick(action, input);
+            self.apply_kick(kick_side, kick_player_id, action, kick_input);
         }
         let previous_ball_position = self.ball.position;
         let boundary_exit = self.update_ball(dt, previous_ball_position);

@@ -111,6 +111,76 @@ fn opening_kickoff_pass_uses_the_authored_ball_contact_event() {
         .is_some_and(|origin| origin.side == Side::Home && origin.player_id == 9));
 }
 
+#[test]
+fn away_ai_shot_waits_for_ball_contact_and_keeps_its_kick_animation() {
+    let mut game = live_match(1242, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.away[9].position = Vec3::new(-40.0, 0.0, 0.0);
+    game.possession = Some(owner);
+    game.ball.position = Vec3::new(-40.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    let contact_steps = kick_contact_steps(&game);
+
+    for tick in 0..contact_steps - 1 {
+        game.step(Input::default()).expect("prepare AI shot");
+        assert_eq!(game.stats.away_shots, 0);
+        if tick == 0 {
+            assert_eq!(
+                game.active_kick_animation()
+                    .expect("Away kick animation starts")
+                    .side,
+                Side::Away
+            );
+        }
+    }
+    game.step(Input::default()).expect("AI shot contact event");
+    assert_eq!(game.stats.away_shots, 1);
+    assert!(game.ball.velocity.x < -1.0);
+    assert_eq!(game.possession, None);
+    assert_eq!(
+        game.active_kick_animation()
+            .expect("Away clip continues after contact")
+            .side,
+        Side::Away
+    );
+
+    for _ in contact_steps..kick_playback_steps(&game) {
+        game.step(Input::default()).expect("finish Away kick clip");
+    }
+    assert_eq!(game.active_kick_animation(), None);
+}
+
+#[test]
+fn away_ai_pass_waits_for_ball_contact_and_records_its_origin() {
+    let mut game = live_match(1243, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.away[9].position = Vec3::ZERO;
+    game.possession = Some(owner);
+    game.ball.position = Vec3::new(-0.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    let contact_steps = kick_contact_steps(&game);
+
+    for _ in 0..contact_steps - 1 {
+        game.step(Input::default()).expect("prepare AI pass");
+        assert_eq!(game.stats.away_passes, 0);
+        assert!(game.pending_pass.is_none());
+    }
+    game.step(Input::default()).expect("AI pass contact event");
+    assert!(game.ball.velocity.length() > 1.0);
+    assert_eq!(game.stats.away_passes, 0);
+    assert!(game
+        .pending_pass
+        .is_some_and(|origin| origin.side == Side::Away && origin.player_id == 9));
+}
+
 fn advance_to_second_half(game: &mut Match) {
     let steps = (game.settings.half_seconds / game.settings.fixed_dt).ceil() as usize + 2;
     for _ in 0..steps {
@@ -617,6 +687,7 @@ fn controlled_player_switch_cancels_an_in_progress_kick() {
     })
     .expect("switch away from kicking player");
     assert_ne!(game.controlled_player, original);
+    game.possession = None;
     for _ in 0..(kick_contact_steps(&game) + kick_playback_steps(&game)) {
         game.step(input).expect("held input after player switch");
     }
@@ -636,6 +707,7 @@ fn active_kick_animation_exposes_player_and_elapsed_time_until_clip_completion()
     assert_eq!(game.active_kick_animation(), None);
     game.step(input).expect("start kick playback");
     let active = game.active_kick_animation().expect("active kick playback");
+    assert_eq!(active.side, Side::Home);
     assert_eq!(active.player_id, player_id);
     assert!((active.elapsed_seconds - game.settings.fixed_dt).abs() < 1.0e-7);
 

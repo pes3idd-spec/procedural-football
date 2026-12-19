@@ -23,6 +23,7 @@ pub(super) enum KickAction {
 #[derive(Clone, Debug)]
 struct KickPlayback {
     action: KickAction,
+    side: Side,
     player_id: usize,
     cursor: EventCursor,
     contacted: bool,
@@ -71,6 +72,7 @@ impl KickController {
     pub(super) fn advance(
         &mut self,
         input: Input,
+        side: Side,
         player_id: usize,
         has_control: bool,
         dt: f32,
@@ -91,6 +93,7 @@ impl KickController {
             if let Some(action) = rising_edge {
                 self.playback = Some(KickPlayback {
                     action,
+                    side,
                     player_id,
                     cursor: EventCursor::default(),
                     contacted: false,
@@ -101,7 +104,10 @@ impl KickController {
         let Some(mut playback) = self.playback.take() else {
             return Ok(None);
         };
-        if playback.player_id != player_id || (!has_control && !playback.contacted) {
+        if playback.side != side
+            || playback.player_id != player_id
+            || (!has_control && !playback.contacted)
+        {
             return Ok(None);
         }
         let events = playback.cursor.advance(&self.clip, f64::from(dt))?;
@@ -120,14 +126,25 @@ impl KickController {
         self.shoot_latched = input.shoot;
     }
 
-    pub(super) fn active_animation(&self) -> Option<(usize, f32)> {
+    pub(super) fn contacted_owner(&self) -> Option<(Side, usize)> {
         self.playback
             .as_ref()
-            .map(|playback| (playback.player_id, playback.cursor.elapsed() as f32))
+            .filter(|playback| playback.contacted)
+            .map(|playback| (playback.side, playback.player_id))
     }
 
-    pub(super) fn hash_values(&self) -> [u64; 7] {
-        let mut values = [0; 7];
+    pub(super) fn active_animation(&self) -> Option<(Side, usize, f32)> {
+        self.playback.as_ref().map(|playback| {
+            (
+                playback.side,
+                playback.player_id,
+                playback.cursor.elapsed() as f32,
+            )
+        })
+    }
+
+    pub(super) fn hash_values(&self) -> [u64; 8] {
+        let mut values = [0; 8];
         values[0] = u64::from(self.pass_latched);
         values[1] = u64::from(self.shoot_latched);
         if let Some(playback) = &self.playback {
@@ -137,8 +154,9 @@ impl KickController {
                 KickAction::Shot => 2,
             };
             values[4] = playback.player_id as u64;
-            values[5] = playback.cursor.elapsed().to_bits();
-            values[6] = u64::from(playback.contacted);
+            values[5] = playback.side.index() as u64;
+            values[6] = playback.cursor.elapsed().to_bits();
+            values[7] = u64::from(playback.contacted);
         }
         values
     }
@@ -223,21 +241,51 @@ impl Match {
         owns_ball || close_control
     }
 
-    pub(super) fn apply_kick(&mut self, action: KickAction, input: Input) {
-        let idx = self
-            .controlled_player
-            .min(self.home.len().saturating_sub(1));
-        let player_position = self.home[idx].position;
-        if !self.can_control_ball_for_kick() {
+    pub(super) fn ai_kick_action(&self, side: Side, player_id: usize) -> KickAction {
+        let goal_x = self.settings.field_length * 0.5 * self.attacking_sign(side);
+        let goal_distance = (goal_x - self.ball.position.x) * self.attacking_sign(side);
+        if player_id != 0
+            && (0.0..=22.0).contains(&goal_distance)
+            && self.ball.position.y.abs() <= 16.0
+        {
+            KickAction::Shot
+        } else {
+            KickAction::Pass
+        }
+    }
+
+    pub(super) fn apply_kick(
+        &mut self,
+        side: Side,
+        player_id: usize,
+        action: KickAction,
+        input: Input,
+    ) {
+        let owner = super::Possession { side, player_id };
+        let player_position = match side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        }
+        .iter()
+        .find(|player| player.id == player_id)
+        .map(|player| player.position);
+        let Some(player_position) = player_position else {
+            return;
+        };
+        let human_close_control = side == Side::Home
+            && self
+                .controlled()
+                .is_some_and(|player| player.id == player_id)
+            && self.possession.is_none()
+            && player_position.distance(self.ball.position) <= 0.95
+            && self.ball.position.z <= 0.75;
+        if self.possession != Some(owner) && !human_close_control {
             return;
         }
-        self.last_touch = Some(super::Possession {
-            side: Side::Home,
-            player_id: self.home[idx].id,
-        });
+        self.last_touch = Some(owner);
         if action == KickAction::Shot {
             let goal = Vec3::new(
-                self.settings.field_length * 0.5 * self.attacking_sign(Side::Home),
+                self.settings.field_length * 0.5 * self.attacking_sign(side),
                 0.0,
                 0.9,
             );
@@ -248,23 +296,35 @@ impl Match {
             self.ball.spin = Vec3::Z * input.movement.y.clamp(-1.0, 1.0) * 22.0;
             self.possession = None;
             self.pending_pass = None;
-            self.stats.home_shots = self.stats.home_shots.saturating_add(1);
+            match side {
+                Side::Home => {
+                    self.stats.home_shots = self.stats.home_shots.saturating_add(1);
+                }
+                Side::Away => {
+                    self.stats.away_shots = self.stats.away_shots.saturating_add(1);
+                }
+            }
         } else {
-            let receiver = self
-                .home
-                .iter()
-                .filter(|candidate| candidate.id != idx)
-                .min_by(|a, b| {
-                    let distance_a = (a.position - player_position).length_squared();
-                    let distance_b = (b.position - player_position).length_squared();
-                    distance_a.total_cmp(&distance_b)
-                });
-            let target = receiver
-                .map(|receiver| {
-                    let flight_time = (receiver.position - self.ball.position).length() / 11.0;
-                    receiver.position + receiver.velocity * flight_time.clamp(0.0, 0.8) * 0.5
-                })
-                .unwrap_or(player_position + Vec3::X);
+            let attack_sign = self.attacking_sign(side);
+            let target = {
+                let teammates = match side {
+                    Side::Home => &self.home,
+                    Side::Away => &self.away,
+                };
+                teammates
+                    .iter()
+                    .filter(|candidate| candidate.id != player_id)
+                    .min_by(|a, b| {
+                        let distance_a = (a.position - player_position).length_squared();
+                        let distance_b = (b.position - player_position).length_squared();
+                        distance_a.total_cmp(&distance_b)
+                    })
+                    .map(|receiver| {
+                        let flight_time = (receiver.position - self.ball.position).length() / 11.0;
+                        receiver.position + receiver.velocity * flight_time.clamp(0.0, 0.8) * 0.5
+                    })
+                    .unwrap_or(player_position + Vec3::X * attack_sign)
+            };
             let planar = Vec3::new(
                 target.x - self.ball.position.x,
                 target.y - self.ball.position.y,
@@ -273,15 +333,12 @@ impl Match {
             let direction = if planar.length_squared() > 1.0e-6 {
                 planar.normalize()
             } else {
-                Vec3::X
+                Vec3::X * attack_sign
             };
             self.ball.velocity = direction * 11.0 + Vec3::Z * 0.45;
             self.ball.spin = Vec3::Z * input.movement.y.clamp(-1.0, 1.0) * 12.0;
             self.possession = None;
-            self.pending_pass = Some(PassOrigin {
-                side: Side::Home,
-                player_id: self.home[idx].id,
-            });
+            self.pending_pass = Some(PassOrigin { side, player_id });
         }
     }
 }
