@@ -116,7 +116,7 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Treat a covered missed Home slide-tackle foul against an Away carrier as caution-worthy, whether it leads to advantage, a direct free kick or a penalty. Clean slide tackles and missed standing-tackle fouls do not receive this caution.
 - Record up to two yellow cards per fouler for this heuristic; the second caution sends the player off regardless of whether the foul yields advantage, a direct free kick or a penalty. Keep the roster slot and stable player ID, but exclude sent-off players from movement, selection, ball contact, offside, restart choice and rendering; after a controlled Home player is dismissed, select the next available teammate.
-- Hash player caution/dismissal state and team yellow/red totals. This remains limited to repeated covered missed-slide fouls; straight red cards, other misconduct, Away AI tackle bookings and card/referee presentation remain open.
+- Hash player caution/dismissal state and team yellow/red totals. Compare the cumulative team totals around each fixed simulation tick; display a 3.2-second team-labelled yellow/red toast and play the existing synthesized whistle when a total increases. If second-yellow dismissal increments both yellow and red totals, show the red card. Keep event state as an enum with static labels rather than allocating a formatted string. This presentation covers only the implemented missed-slide heuristic; straight reds, other misconduct, Away AI tackle bookings and broader referee flow remain open.
 
 ### M5 bounded stoppage-time accounting
 

@@ -45,6 +45,72 @@ fn write_match_clock(text: &mut String, half_elapsed: f32, half_seconds: f32, se
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum CardToast {
+    HomeYellow,
+    AwayYellow,
+    HomeRed,
+    AwayRed,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct CardTotals {
+    home_yellow: u32,
+    away_yellow: u32,
+    home_red: u32,
+    away_red: u32,
+}
+
+impl CardTotals {
+    fn from_match(game: &Match) -> Self {
+        Self {
+            home_yellow: game.stats.home_yellow_cards,
+            away_yellow: game.stats.away_yellow_cards,
+            home_red: game.stats.home_red_cards,
+            away_red: game.stats.away_red_cards,
+        }
+    }
+}
+
+fn card_toast_event(previous: CardTotals, current: CardTotals) -> Option<CardToast> {
+    if current.home_red > previous.home_red {
+        Some(CardToast::HomeRed)
+    } else if current.away_red > previous.away_red {
+        Some(CardToast::AwayRed)
+    } else if current.home_yellow > previous.home_yellow {
+        Some(CardToast::HomeYellow)
+    } else if current.away_yellow > previous.away_yellow {
+        Some(CardToast::AwayYellow)
+    } else {
+        None
+    }
+}
+
+impl CardToast {
+    fn label(self) -> &'static str {
+        match self {
+            Self::HomeYellow => "HOME YELLOW CARD",
+            Self::AwayYellow => "AWAY YELLOW CARD",
+            Self::HomeRed => "HOME RED CARD",
+            Self::AwayRed => "AWAY RED CARD",
+        }
+    }
+
+    fn panel_color(self) -> [f32; 4] {
+        match self {
+            Self::HomeRed | Self::AwayRed => [0.30, 0.035, 0.025, 0.94],
+            Self::HomeYellow | Self::AwayYellow => [0.20, 0.14, 0.025, 0.94],
+        }
+    }
+
+    fn text_color(self) -> [f32; 4] {
+        match self {
+            Self::HomeRed | Self::AwayRed => [1.0, 0.90, 0.88, 1.0],
+            Self::HomeYellow | Self::AwayYellow => [1.0, 0.87, 0.25, 1.0],
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 struct AppSettings {
@@ -291,6 +357,8 @@ struct GameApp {
     fps: f32,
     frame_samples: u32,
     goal_toast_seconds: f32,
+    card_toast_seconds: f32,
+    card_toast: Option<CardToast>,
     paused: bool,
     fullscreen: bool,
     show_debug: bool,
@@ -335,6 +403,8 @@ impl GameApp {
             fps: 0.0,
             frame_samples: 0,
             goal_toast_seconds: 0.0,
+            card_toast_seconds: 0.0,
+            card_toast: None,
             paused: false,
             fullscreen: false,
             show_debug: false,
@@ -403,6 +473,7 @@ impl GameApp {
             self.last_fps_sample = now;
         }
         self.goal_toast_seconds = (self.goal_toast_seconds - wall_dt).max(0.0);
+        self.card_toast_seconds = (self.card_toast_seconds - wall_dt).max(0.0);
         if self.paused || self.viewer_mode {
             self.just_pressed.clear();
             return;
@@ -411,6 +482,7 @@ impl GameApp {
         let mut tick_count = 0;
         while self.accumulator >= FIXED_DT && tick_count < 30 {
             let input = self.collect_input();
+            let previous_cards = CardTotals::from_match(&self.match_state);
             let previous_goals = self.match_state.stats.goals;
             let previous_shots = self.match_state.stats.home_shots;
             let previous_passes = self.match_state.stats.home_passes;
@@ -418,6 +490,13 @@ impl GameApp {
                 log::error!("simulation step failed: {error}");
                 self.paused = true;
                 break;
+            }
+            if let Some(card_toast) =
+                card_toast_event(previous_cards, CardTotals::from_match(&self.match_state))
+            {
+                self.card_toast = Some(card_toast);
+                self.card_toast_seconds = 3.2;
+                self.audio.play(Sound::Whistle, 0.0);
             }
             if self.match_state.stats.goals > previous_goals {
                 self.goal_toast_seconds = 3.2;
@@ -648,6 +727,24 @@ impl GameApp {
                 "GOAL!",
                 [1.0, 0.83, 0.12, 1.0],
             );
+        }
+        if self.card_toast_seconds > 0.0 {
+            if let Some(card_toast) = self.card_toast {
+                let panel_w = 320.0;
+                let panel_x = (w - panel_w) * 0.5;
+                let panel_y = h * 0.40;
+                let label = card_toast.label();
+                let text_width = label.len() as f32 * 12.0;
+                self.canvas
+                    .rect(panel_x, panel_y, panel_w, 58.0, card_toast.panel_color());
+                self.canvas.text(
+                    panel_x + (panel_w - text_width) * 0.5,
+                    panel_y + 21.0,
+                    2.0,
+                    label,
+                    card_toast.text_color(),
+                );
+            }
         }
         if self.paused {
             let panel_w = 330.0;
@@ -893,6 +990,35 @@ mod tests {
         )
         .expect("deserialize invalid settings");
         assert!(!(640..=3840).contains(&invalid.width));
+    }
+
+    #[test]
+    fn card_toast_maps_yellows_and_prioritizes_second_yellow_red() {
+        let none = CardTotals::default();
+        let mut home_yellow = none;
+        home_yellow.home_yellow = 1;
+        assert_eq!(
+            card_toast_event(none, home_yellow),
+            Some(CardToast::HomeYellow)
+        );
+
+        let mut away_yellow = none;
+        away_yellow.away_yellow = 1;
+        assert_eq!(
+            card_toast_event(none, away_yellow),
+            Some(CardToast::AwayYellow)
+        );
+
+        let mut before_second = none;
+        before_second.home_yellow = 1;
+        let mut second_yellow = none;
+        second_yellow.home_yellow = 2;
+        second_yellow.home_red = 1;
+        assert_eq!(
+            card_toast_event(before_second, second_yellow),
+            Some(CardToast::HomeRed)
+        );
+        assert_eq!(card_toast_event(none, none), None);
     }
 
     #[test]
