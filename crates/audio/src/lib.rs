@@ -108,7 +108,6 @@ impl Default for Voice {
 #[cfg(target_os = "windows")]
 struct Synth {
     sample_rate: f32,
-    channels: usize,
     voices: [Voice; 16],
     cursor: usize,
     master: f32,
@@ -116,10 +115,9 @@ struct Synth {
 
 #[cfg(target_os = "windows")]
 impl Synth {
-    fn new(sample_rate: u32, channels: u16) -> Self {
+    fn new(sample_rate: u32) -> Self {
         Self {
             sample_rate: sample_rate.max(1) as f32,
-            channels: channels.max(1) as usize,
             voices: std::array::from_fn(|_| Voice::default()),
             cursor: 0,
             master: 0.8,
@@ -178,10 +176,7 @@ impl WindowsAudio {
         let supported = device.default_output_config().ok()?;
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
-        let synth = std::sync::Arc::new(std::sync::Mutex::new(Synth::new(
-            config.sample_rate.0,
-            config.channels,
-        )));
+        let synth = std::sync::Arc::new(std::sync::Mutex::new(Synth::new(config.sample_rate.0)));
         let stream = match sample_format {
             cpal::SampleFormat::F32 => {
                 let output = synth.clone();
