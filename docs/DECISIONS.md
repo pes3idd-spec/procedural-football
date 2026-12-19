@@ -13,6 +13,7 @@ This log records implementation choices and scope boundaries so the project can 
 | Build every visible mesh, pixel glyph and sound effect from code; use fictional Northstar and Copperfield teams. | Satisfies the no-imported-assets and original-content constraints. |
 | Keep CPAL as a Windows-target dependency and make missing audio output non-fatal. | Preserves optional desktop sound while allowing silent/test environments to run. |
 | Use a hidden native window for offscreen screenshots and try a fallback graphics adapter if the high-performance request fails. | Reuses surface-compatible pipelines and gives Windows a path to WARP/software fallback without browser technology or imported assets. |
+| Render the 9×5 spring grid as bilinearly sampled rear-net strands: simulation columns map to world Z across goal width, rows map to world Y height, and displacement maps along signed world X inward for each goal. | The simulation impact coordinates are normalized across-width/height and both goals are positioned at opposite X ends; the signed mapping preserves corresponding left/right visual response. Strand vertices/indices append into reusable dynamic buffers rather than allocating mesh objects per frame. This is visual deformation only; net collision and ball absorption are not implied. |
 
 ## Scope and trade-offs
 

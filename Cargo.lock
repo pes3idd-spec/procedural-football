@@ -1893,6 +1893,7 @@ dependencies = [
  "log",
  "modelgen",
  "png",
+ "sim",
  "ui",
  "wgpu",
  "winit",

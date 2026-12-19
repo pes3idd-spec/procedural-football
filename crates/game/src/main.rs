@@ -683,6 +683,7 @@ impl GameApp {
             sim_ticks: self.match_state.steps,
             fly_camera: self.fly_mode.then_some(self.fly_camera),
             viewer_mode: self.viewer_mode,
+            nets: &self.match_state.nets,
         };
         if let Some(renderer) = &mut self.renderer {
             match renderer.render(&scene, &self.canvas) {
@@ -743,6 +744,7 @@ impl ApplicationHandler for GameApp {
                         sim_ticks: self.match_state.steps,
                         fly_camera: self.fly_mode.then_some(self.fly_camera),
                         viewer_mode: self.viewer_mode,
+                        nets: &self.match_state.nets,
                     };
                     let result = self
                         .renderer

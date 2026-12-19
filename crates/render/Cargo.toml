@@ -13,6 +13,7 @@ bytemuck.workspace = true
 glam.workspace = true
 log.workspace = true
 modelgen = { path = "../modelgen" }
+sim = { path = "../sim" }
 png.workspace = true
 ui = { path = "../ui" }
 wgpu.workspace = true
