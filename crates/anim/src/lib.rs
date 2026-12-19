@@ -6,6 +6,12 @@
 
 use glam::{Quat, Vec3};
 
+mod locomotion;
+mod skinning;
+
+pub use locomotion::{apply_two_bone_ik_pose, locomotion_pose_into, FootLockState, TwoBoneChain};
+pub use skinning::{evaluate_global_transforms, SkinningPalette};
+
 /// Local transform for one skeletal joint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -215,6 +221,18 @@ pub enum AnimationError {
     InvalidClip,
     /// Two poses contain different bone counts.
     PoseSizeMismatch,
+    /// A pose or transform contains invalid values.
+    InvalidPose,
+    /// Skin weights are invalid or do not sum to one.
+    InvalidSkinWeights,
+    /// A vertex references a bone outside the current skeleton.
+    InvalidJointIndex,
+    /// The requested IK bones do not form a valid parent-child chain.
+    InvalidChain,
+    /// A root transform is singular or contains invalid values.
+    InvalidTransform,
+    /// Position, normal, joint, and weight arrays have different lengths.
+    SkinInputSizeMismatch,
 }
 
 impl std::fmt::Display for AnimationError {
@@ -224,6 +242,14 @@ impl std::fmt::Display for AnimationError {
             Self::InvalidSkeleton => write!(f, "skeleton hierarchy or bone data is invalid"),
             Self::InvalidClip => write!(f, "clip duration or keyframes are invalid"),
             Self::PoseSizeMismatch => write!(f, "poses have different bone counts"),
+            Self::InvalidPose => write!(f, "pose contains invalid transforms or vertex data"),
+            Self::InvalidSkinWeights => write!(f, "skin weights are invalid or not normalized"),
+            Self::InvalidJointIndex => write!(f, "skin weight references an invalid joint"),
+            Self::InvalidChain => write!(f, "IK bones do not form a valid limb chain"),
+            Self::InvalidTransform => write!(f, "root transform is invalid or singular"),
+            Self::SkinInputSizeMismatch => {
+                write!(f, "skinning input arrays have different lengths")
+            }
         }
     }
 }
