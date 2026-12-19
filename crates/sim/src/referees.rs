@@ -1,0 +1,120 @@
+//! Tackle contests and narrow deterministic foul decisions.
+
+use super::{Input, Match, Possession, RestartKind, Side};
+use glam::Vec3;
+
+const STANDING_TACKLE_REACH: f32 = 1.2;
+const SLIDE_TACKLE_REACH: f32 = 1.6;
+const SLIDE_BALL_REACH: f32 = 0.9;
+const PENALTY_AREA_DEPTH: f32 = 16.5;
+const PENALTY_AREA_HALF_WIDTH: f32 = 20.15;
+
+impl Match {
+    pub(super) fn resolve_tackle(
+        &mut self,
+        tackle_edge: bool,
+        slide_tackle_edge: bool,
+        input: Input,
+    ) -> bool {
+        if !tackle_edge && !slide_tackle_edge {
+            return false;
+        }
+        let Some(carrier) = self.possession.filter(|owner| owner.side == Side::Away) else {
+            return false;
+        };
+        let Some(tackler) = self.home.get(self.controlled_player) else {
+            return false;
+        };
+        let tackler = Possession {
+            side: Side::Home,
+            player_id: tackler.id,
+        };
+        let Some(carrier_position) = self
+            .away
+            .iter()
+            .find(|player| player.id == carrier.player_id)
+            .map(|player| player.position)
+        else {
+            return false;
+        };
+        let Some(tackler_position) = self
+            .home
+            .iter()
+            .find(|player| player.id == tackler.player_id)
+            .map(|player| player.position)
+        else {
+            return false;
+        };
+        let player_distance = carrier_position.distance(tackler_position);
+        let ball_distance = self.ball.position.distance(tackler_position);
+
+        if slide_tackle_edge && player_distance <= SLIDE_TACKLE_REACH {
+            if ball_distance <= SLIDE_BALL_REACH {
+                self.win_tackle(tackler);
+                return true;
+            }
+            if !self.inside_penalty_area(carrier.side, self.ball.position) {
+                self.award_direct_free_kick(tackler, carrier, self.ball.position, input);
+                return true;
+            }
+            // Penalties are not implemented yet; do not mislabel an in-box foul as a free kick.
+            return false;
+        }
+
+        if tackle_edge
+            && player_distance <= STANDING_TACKLE_REACH
+            && ball_distance <= STANDING_TACKLE_REACH
+        {
+            self.win_tackle(tackler);
+            return true;
+        }
+        false
+    }
+
+    fn win_tackle(&mut self, tackler: Possession) {
+        self.pending_pass = None;
+        self.offside_candidates = [0; 2];
+        self.possession = Some(tackler);
+        self.last_touch = Some(tackler);
+        self.ball.velocity = Vec3::ZERO;
+        self.ball.spin = Vec3::ZERO;
+        self.sync_possession_ball();
+    }
+
+    fn inside_penalty_area(&self, attacking_side: Side, position: Vec3) -> bool {
+        let goal_distance =
+            self.settings.field_length * 0.5 - position.x * self.attacking_sign(attacking_side);
+        goal_distance <= PENALTY_AREA_DEPTH && position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+    }
+
+    fn award_direct_free_kick(
+        &mut self,
+        fouler: Possession,
+        victim: Possession,
+        position: Vec3,
+        input: Input,
+    ) {
+        match fouler.side {
+            Side::Home => {
+                self.stats.home_fouls = self.stats.home_fouls.saturating_add(1);
+            }
+            Side::Away => {
+                self.stats.away_fouls = self.stats.away_fouls.saturating_add(1);
+            }
+        }
+        self.last_touch = Some(victim);
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let restart_position = Vec3::new(
+            position.x.clamp(-field_x + 0.5, field_x - 0.5),
+            position.y.clamp(-field_y + 0.5, field_y - 0.5),
+            self.ball.radius,
+        );
+        self.start_dead_ball_restart(
+            RestartKind::DirectFreeKick,
+            victim.side,
+            restart_position,
+            input,
+        );
+    }
+}

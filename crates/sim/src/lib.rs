@@ -9,6 +9,7 @@ mod gameplay;
 mod net;
 mod physics;
 mod possession;
+mod referees;
 mod restarts;
 #[cfg(test)]
 mod tests;
@@ -76,6 +77,8 @@ pub enum RestartKind {
     GoalKick,
     /// Indirect free kick awarded after a basic offside offense.
     IndirectFreeKick,
+    /// Direct free kick awarded after a foul outside the penalty area.
+    DirectFreeKick,
 }
 
 /// Current restart award and the remaining deterministic dead-ball countdown.
@@ -196,8 +199,12 @@ pub struct Input {
     pub pass: bool,
     /// Rising edge requests a shot; the authored `ball_contact` event applies it.
     pub shoot: bool,
-    /// Rising edge releases a pending set piece or indirect free kick.
+    /// Rising edge releases a pending set piece, indirect free kick, or direct free kick.
     pub restart_release: bool,
+    /// Rising edge attempts a standing tackle against the current ball carrier.
+    pub tackle: bool,
+    /// Rising edge attempts a slide tackle; a late attempt can be called as a foul.
+    pub slide_tackle: bool,
     /// Move faster while held.
     pub sprint: bool,
     /// Cycle controlled player to another teammate while held.
@@ -246,6 +253,12 @@ pub struct Statistics {
     pub away_offsides: u32,
     /// Indirect free kicks awarded after an offside offense.
     pub indirect_free_kicks: u32,
+    /// Fouls committed by Home.
+    pub home_fouls: u32,
+    /// Fouls committed by Away.
+    pub away_fouls: u32,
+    /// Direct free kicks awarded after a foul.
+    pub direct_free_kicks: u32,
 }
 
 /// Errors returned for invalid match configuration or stepping.
@@ -332,6 +345,8 @@ pub struct Match {
     pending_restart: Option<RestartState>,
     pending_kickoff: Option<Side>,
     restart_release_latched: bool,
+    tackle_latched: bool,
+    slide_tackle_latched: bool,
     /// Damped spring grids for the positive-X and negative-X goal nets.
     pub nets: [GoalNet; 2],
     /// Match statistics.
@@ -420,6 +435,8 @@ impl Match {
             pending_restart: None,
             pending_kickoff: None,
             restart_release_latched: false,
+            tackle_latched: false,
+            slide_tackle_latched: false,
             nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
             phase: MatchPhase::FirstHalf,
@@ -540,6 +557,9 @@ impl Match {
             RestartKind::IndirectFreeKick => {
                 self.stats.indirect_free_kicks = self.stats.indirect_free_kicks.saturating_add(1);
             }
+            RestartKind::DirectFreeKick => {
+                self.stats.direct_free_kicks = self.stats.direct_free_kicks.saturating_add(1);
+            }
         }
         self.possession = None;
         self.pending_pass = None;
@@ -554,6 +574,9 @@ impl Match {
             position,
             ticks_remaining: RESTART_PAUSE_TICKS,
         });
+        if kind == RestartKind::DirectFreeKick {
+            self.stage_direct_free_kick_wall(awarded_to, position);
+        }
         self.kick_controller.cancel_for_dead_ball(input);
     }
 
@@ -727,6 +750,10 @@ impl Match {
         }
         let restart_release_edge = input.restart_release && !self.restart_release_latched;
         self.restart_release_latched = input.restart_release;
+        let tackle_edge = input.tackle && !self.tackle_latched;
+        self.tackle_latched = input.tackle;
+        let slide_tackle_edge = input.slide_tackle && !self.slide_tackle_latched;
+        self.slide_tackle_latched = input.slide_tackle;
         if self.phase == MatchPhase::HalfTime && self.restart.is_none() {
             self.start_second_half(input);
         }
@@ -776,6 +803,9 @@ impl Match {
             self.switch_latched = input.switch_player;
             if restart.kind != RestartKind::KickOff {
                 self.update_players(input);
+                if restart.kind == RestartKind::DirectFreeKick {
+                    self.stage_direct_free_kick_wall(restart.awarded_to, restart.position);
+                }
             }
             if restart_finished {
                 self.assign_restart_possession(restart.awarded_to, restart.position);
@@ -798,6 +828,9 @@ impl Match {
         }
         self.switch_latched = input.switch_player;
         self.update_players(input);
+        if self.resolve_tackle(tackle_edge, slide_tackle_edge, input) {
+            return Ok(());
+        }
         self.sync_possession_ball();
         let player_id = self.home[self.controlled_player.min(self.home.len() - 1)].id;
         let user_owns_ball = self
@@ -888,6 +921,7 @@ impl Match {
                         RestartKind::Corner => 2,
                         RestartKind::GoalKick => 3,
                         RestartKind::IndirectFreeKick => 5,
+                        RestartKind::DirectFreeKick => 6,
                     },
                 );
                 add(&mut h, restart.awarded_to.index() as u64);
@@ -900,6 +934,8 @@ impl Match {
             }
         }
         add(&mut h, u64::from(self.restart_release_latched));
+        add(&mut h, u64::from(self.tackle_latched));
+        add(&mut h, u64::from(self.slide_tackle_latched));
         if let Some(touch) = self.last_touch {
             add(&mut h, 1);
             add(&mut h, touch.side.index() as u64);
@@ -969,6 +1005,9 @@ impl Match {
         add(&mut h, self.stats.home_offsides as u64);
         add(&mut h, self.stats.away_offsides as u64);
         add(&mut h, self.stats.indirect_free_kicks as u64);
+        add(&mut h, self.stats.home_fouls as u64);
+        add(&mut h, self.stats.away_fouls as u64);
+        add(&mut h, self.stats.direct_free_kicks as u64);
         add(&mut h, self.controlled_player as u64);
         for value in self.kick_controller.hash_values() {
             add(&mut h, value);

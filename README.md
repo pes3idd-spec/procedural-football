@@ -15,7 +15,8 @@ The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the
 | W / A / S / D or arrow keys | Move the controlled player |
 | Space | Pass |
 | J | Shoot |
-| R | Release a waiting throw-in, corner or goal kick |
+| K / L | Standing tackle / slide tackle |
+| R | Release a pending Home set piece or free kick (Away AI releases automatically) |
 | Left or right Shift | Sprint |
 | Tab | Switch controlled player |
 | C | Toggle keyboard fly camera |

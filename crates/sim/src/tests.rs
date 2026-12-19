@@ -269,6 +269,8 @@ fn equal_seed_and_inputs_are_bitwise_deterministic() {
             shoot: i % 97 == 0,
             restart_release: i % 239 == 0,
             switch_player: i % 211 == 0,
+            tackle: false,
+            slide_tackle: false,
         };
         a.step(input).expect("step");
         b.step(input).expect("step");
@@ -1713,6 +1715,9 @@ fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
             RestartKind::IndirectFreeKick => {
                 panic!("goal-line exit cannot become an indirect free kick")
             }
+            RestartKind::DirectFreeKick => {
+                panic!("goal-line exit cannot become a direct free kick")
+            }
         }
     }
 }
@@ -1780,4 +1785,171 @@ fn physical_player_deflection_updates_last_touch() {
         })
     );
     assert!(game.ball.velocity.x > 0.0);
+}
+
+#[test]
+fn standing_tackle_wins_the_ball_when_both_carrier_and_ball_are_reachable() {
+    let mut game = live_match(2100, quick()).expect("valid settings");
+    let tackler = Possession {
+        side: Side::Home,
+        player_id: 9,
+    };
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = tackler.player_id;
+    game.home[tackler.player_id].position = Vec3::ZERO;
+    game.home[tackler.player_id].velocity = Vec3::ZERO;
+    game.away[carrier.player_id].position = Vec3::new(0.7, 0.0, 0.0);
+    game.away[carrier.player_id].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(0.12, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.step(Input {
+        tackle: true,
+        ..Input::default()
+    })
+    .expect("perform a standing tackle");
+
+    assert_eq!(game.possession, Some(tackler));
+    assert_eq!(game.last_touch, Some(tackler));
+    assert_eq!(game.stats.home_fouls, 0);
+    assert_eq!(game.stats.direct_free_kicks, 0);
+    assert!(game.restart.is_none());
+}
+
+#[test]
+fn late_slide_tackle_awards_a_direct_free_kick_and_stages_a_three_player_wall() {
+    let mut game = live_match(2101, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = 9;
+    game.home[9].position = Vec3::ZERO;
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(-1.15, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(-1.73, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.half_time = 4.0;
+    let mut twin = game.clone();
+    let slide = Input {
+        slide_tackle: true,
+        ..Input::default()
+    };
+
+    game.step(slide).expect("call a late slide-tackle foul");
+    twin.step(slide)
+        .expect("replay the same foul deterministically");
+
+    let restart = game.restart.expect("direct free-kick countdown");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(restart.position, Vec3::new(-1.73, 0.0, game.ball.radius));
+    assert_eq!(game.stats.home_fouls, 1);
+    assert_eq!(game.stats.away_fouls, 0);
+    assert_eq!(game.stats.direct_free_kicks, 1);
+    assert_eq!(game.possession, None);
+    assert_eq!(game.state_hash(), twin.state_hash());
+
+    for player_id in 1..=3 {
+        let wall_player = &game.home[player_id];
+        let delta = wall_player.position - restart.position;
+        let distance = (delta.x * delta.x + delta.y * delta.y).sqrt();
+        assert!((distance - 9.15).abs() < 1.0e-4);
+        assert!(wall_player.position.x < restart.position.x);
+    }
+
+    let clock_during_restart = game.half_time;
+    let wall_positions: Vec<_> = game.home[1..=3]
+        .iter()
+        .map(|player| player.position)
+        .collect();
+    for _ in 0..8 {
+        game.step(Input::default())
+            .expect("hold the wall during countdown");
+    }
+    assert_eq!(game.half_time, clock_during_restart);
+    assert_eq!(
+        game.home[1..=3]
+            .iter()
+            .map(|player| player.position)
+            .collect::<Vec<_>>(),
+        wall_positions
+    );
+}
+
+#[test]
+fn direct_free_kick_releases_after_countdown_and_tackle_state_is_hashed() {
+    let mut game = live_match(2102, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = 9;
+    game.home[9].position = Vec3::ZERO;
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(-1.15, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(-1.73, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.step(Input {
+        slide_tackle: true,
+        ..Input::default()
+    })
+    .expect("award direct free kick");
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default())
+            .expect("finish direct-free-kick countdown");
+    }
+    assert!(game.restart.is_none());
+    assert!(game.pending_restart.is_some());
+    game.step(Input::default())
+        .expect("Away AI releases the direct free kick");
+    assert!(game.pending_restart.is_none());
+    assert!(game.ball.velocity.length() > 20.0);
+    assert_eq!(game.stats.direct_free_kicks, 1);
+
+    let mut changed = game.clone();
+    changed.tackle_latched = true;
+    assert_ne!(changed.state_hash(), game.state_hash());
+    let mut changed = game.clone();
+    changed.slide_tackle_latched = true;
+    assert_ne!(changed.state_hash(), game.state_hash());
+    let mut changed = game.clone();
+    changed.stats.home_fouls += 1;
+    assert_ne!(changed.state_hash(), game.state_hash());
+}
+
+#[test]
+fn slide_tackle_inside_penalty_area_is_not_misclassified_as_a_direct_free_kick() {
+    let mut game = live_match(2103, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = 9;
+    game.home[9].position = Vec3::new(-38.0, 0.0, 0.0);
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(-39.2, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(-39.78, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.step(Input {
+        slide_tackle: true,
+        ..Input::default()
+    })
+    .expect("defer penalty-area foul until penalty rules exist");
+
+    assert!(game.restart.is_none());
+    assert_eq!(game.stats.home_fouls, 0);
+    assert_eq!(game.stats.direct_free_kicks, 0);
 }

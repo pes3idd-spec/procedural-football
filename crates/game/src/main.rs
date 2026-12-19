@@ -131,7 +131,7 @@ impl Cli {
                     cli.screenshot = Some(PathBuf::from(path));
                 }
                 "--help" | "-h" => {
-                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, Shift sprint, Tab switch, R release restart, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
+                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, K tackle, L slide tackle, Shift sprint, Tab switch, R release restart, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
                     std::process::exit(0);
                 }
                 other => return Err(anyhow!("unknown option: {other}; use --help")),
@@ -480,6 +480,8 @@ impl GameApp {
             pass: self.pressed.contains(&KeyCode::Space),
             shoot: self.pressed.contains(&KeyCode::KeyJ),
             restart_release: self.pressed.contains(&KeyCode::KeyR),
+            tackle: self.pressed.contains(&KeyCode::KeyK),
+            slide_tackle: self.pressed.contains(&KeyCode::KeyL),
             sprint: self.pressed.contains(&KeyCode::ShiftLeft)
                 || self.pressed.contains(&KeyCode::ShiftRight),
             switch_player: self.just_pressed.contains(&KeyCode::Tab),
@@ -605,7 +607,7 @@ impl GameApp {
         } else if self.viewer_mode {
             "MODEL CATALOG  18 VARIANTS  C FLY CAMERA  ESC PAUSE"
         } else {
-            "WASD MOVE  SPACE PASS  J SHOOT  R RESTART  SHIFT SPRINT  TAB SWITCH  C FLY  ESC PAUSE"
+            "WASD MOVE  SPACE PASS  J SHOOT  K TACKLE  L SLIDE  R RESTART  SHIFT SPRINT  TAB SWITCH  C FLY  ESC PAUSE"
         };
         self.canvas
             .text(18.0, h - 30.0, 1.0, controls, [0.92, 0.94, 0.92, 1.0]);

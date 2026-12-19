@@ -3,7 +3,45 @@
 use super::{Input, Match, RestartKind, RestartState, Side};
 use glam::Vec3;
 
+const FREE_KICK_WALL_DISTANCE: f32 = 9.15;
+const FREE_KICK_WALL_SPACING: f32 = 1.1;
+
 impl Match {
+    pub(super) fn stage_direct_free_kick_wall(&mut self, awarded_to: Side, position: Vec3) {
+        let attack_sign = self.attacking_sign(awarded_to);
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let available_depth = (field_x - position.x * attack_sign - 0.5).max(0.0);
+        let wall_distance = FREE_KICK_WALL_DISTANCE.min(available_depth);
+        let spacing = FREE_KICK_WALL_SPACING.min(wall_distance);
+        let offsets = [-spacing, 0.0, spacing];
+        let wall_positions = offsets.map(|offset| {
+            let y = (position.y + offset).clamp(-field_y + 0.5, field_y - 0.5);
+            let lateral_distance = y - position.y;
+            let forward_distance = (wall_distance * wall_distance
+                - lateral_distance * lateral_distance)
+                .max(0.0)
+                .sqrt();
+            Vec3::new(
+                (position.x + attack_sign * forward_distance).clamp(-field_x + 0.5, field_x - 0.5),
+                y,
+                0.0,
+            )
+        });
+        let wall_side = awarded_to.opponent();
+        let team = if wall_side == Side::Home {
+            &mut self.home
+        } else {
+            &mut self.away
+        };
+        for (player_id, wall_position) in (1..=3).zip(wall_positions) {
+            if let Some(player) = team.iter_mut().find(|player| player.id == player_id) {
+                player.position = wall_position;
+                player.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
     pub(super) fn release_pending_restart(&mut self, restart: RestartState, input: Input) {
         let Some(owner) = self
             .possession
@@ -48,6 +86,12 @@ impl Match {
                     Vec3::new(attack_sign, input.movement.y.clamp(-1.0, 1.0) * 0.25, 0.0)
                         .normalize();
                 (restart.position, direction, 11.0, 0.25)
+            }
+            RestartKind::DirectFreeKick => {
+                let direction =
+                    Vec3::new(attack_sign, input.movement.y.clamp(-1.0, 1.0) * 0.3, 0.0)
+                        .normalize();
+                (restart.position, direction, 22.0, 5.0)
             }
             RestartKind::KickOff => return,
         };
