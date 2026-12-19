@@ -258,6 +258,107 @@ impl Match {
         }
     }
 
+    fn nearest_pass_direction(&self, side: Side, player_id: usize, from: Vec3) -> Vec3 {
+        let teammates = if side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        let target = teammates
+            .iter()
+            .filter(|candidate| !candidate.sent_off && candidate.id != player_id)
+            .min_by(|a, b| {
+                let distance_a = (a.position - from).length_squared();
+                let distance_b = (b.position - from).length_squared();
+                distance_a.total_cmp(&distance_b)
+            })
+            .map(|receiver| {
+                let flight_time = (receiver.position - self.ball.position).length() / 11.0;
+                receiver.position + receiver.velocity * flight_time.clamp(0.0, 0.8) * 0.5
+            })
+            .unwrap_or(from + Vec3::X * self.attacking_sign(side));
+        let planar = Vec3::new(
+            target.x - self.ball.position.x,
+            target.y - self.ball.position.y,
+            0.0,
+        );
+        if planar.length_squared() > 1.0e-6 {
+            planar.normalize()
+        } else {
+            Vec3::X * self.attacking_sign(side)
+        }
+    }
+
+    fn ai_pass_direction(&self, side: Side, player_id: usize) -> Vec3 {
+        let teammates = if side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        let opponents = if side == Side::Home {
+            &self.away
+        } else {
+            &self.home
+        };
+        let attack_sign = self.attacking_sign(side);
+        let ball = Vec3::new(self.ball.position.x, self.ball.position.y, 0.0);
+        let offside_candidates = self.pass_offside_candidates(side, player_id);
+        let selected_target = teammates
+            .iter()
+            .filter(|candidate| {
+                !candidate.sent_off
+                    && candidate.id != player_id
+                    && candidate.id < u16::BITS as usize
+                    && offside_candidates & (1u16 << candidate.id) == 0
+            })
+            .filter_map(|candidate| {
+                let flight_time = (candidate.position - self.ball.position).length() / 11.0;
+                let predicted =
+                    candidate.position + candidate.velocity * flight_time.clamp(0.0, 0.8) * 0.5;
+                let target = Vec3::new(predicted.x, predicted.y, 0.0);
+                let lane = target - ball;
+                let distance = lane.length();
+                if !distance.is_finite() || distance <= 1.0e-4 {
+                    return None;
+                }
+                let nearest_lane_defender = opponents
+                    .iter()
+                    .filter(|defender| !defender.sent_off)
+                    .map(|defender| {
+                        point_segment_distance(
+                            Vec3::new(defender.position.x, defender.position.y, 0.0),
+                            ball,
+                            target,
+                        )
+                    })
+                    .fold(20.0_f32, f32::min);
+                let nearest_receiver_defender = opponents
+                    .iter()
+                    .filter(|defender| !defender.sent_off)
+                    .map(|defender| {
+                        Vec3::new(defender.position.x, defender.position.y, 0.0).distance(target)
+                    })
+                    .fold(20.0_f32, f32::min);
+                let lane_fit = (nearest_lane_defender / 4.0).clamp(0.0, 1.0);
+                let space_fit = (nearest_receiver_defender / 8.0).clamp(0.0, 1.0);
+                let range_fit = (1.0 - (distance - 15.0).abs() / 20.0).clamp(0.0, 1.0);
+                let forward_fit = (lane.x * attack_sign / distance).clamp(-1.0, 1.0);
+                let score = lane_fit * 3.0 + space_fit * 2.0 + range_fit + forward_fit;
+                Some((score, candidate.id, target))
+            })
+            .max_by(|(score_a, id_a, _), (score_b, id_b, _)| {
+                score_a.total_cmp(score_b).then_with(|| id_b.cmp(id_a))
+            })
+            .map(|(_, _, target)| target)
+            .unwrap_or(ball + Vec3::X * attack_sign);
+        let direction = selected_target - ball;
+        if direction.length_squared() > 1.0e-6 {
+            direction.normalize()
+        } else {
+            Vec3::X * attack_sign
+        }
+    }
+
     fn pass_offside_candidates(&self, side: Side, passer_id: usize) -> u16 {
         if !self.settings.offside_enabled {
             return 0;
@@ -352,35 +453,14 @@ impl Match {
                 }
             }
         } else {
-            let attack_sign = self.attacking_sign(side);
-            let target = {
-                let teammates = match side {
-                    Side::Home => &self.home,
-                    Side::Away => &self.away,
-                };
-                teammates
-                    .iter()
-                    .filter(|candidate| !candidate.sent_off && candidate.id != player_id)
-                    .min_by(|a, b| {
-                        let distance_a = (a.position - player_position).length_squared();
-                        let distance_b = (b.position - player_position).length_squared();
-                        distance_a.total_cmp(&distance_b)
-                    })
-                    .map(|receiver| {
-                        let flight_time = (receiver.position - self.ball.position).length() / 11.0;
-                        receiver.position + receiver.velocity * flight_time.clamp(0.0, 0.8) * 0.5
-                    })
-                    .unwrap_or(player_position + Vec3::X * attack_sign)
-            };
-            let planar = Vec3::new(
-                target.x - self.ball.position.x,
-                target.y - self.ball.position.y,
-                0.0,
-            );
-            let direction = if planar.length_squared() > 1.0e-6 {
-                planar.normalize()
+            let direction = if side == Side::Home
+                && self
+                    .controlled()
+                    .is_some_and(|controlled| controlled.id == player_id)
+            {
+                self.nearest_pass_direction(side, player_id, player_position)
             } else {
-                Vec3::X * attack_sign
+                self.ai_pass_direction(side, player_id)
             };
             self.ball.velocity = direction * 11.0 + Vec3::Z * 0.45;
             self.ball.spin = Vec3::Z * input.movement.y.clamp(-1.0, 1.0) * 12.0;
@@ -390,6 +470,12 @@ impl Match {
             self.offside_candidates[side.index()] = self.pass_offside_candidates(side, player_id);
         }
     }
+}
+
+fn point_segment_distance(point: Vec3, start: Vec3, end: Vec3) -> f32 {
+    let segment = end - start;
+    let projection = (point - start).dot(segment) / segment.length_squared();
+    point.distance(start + segment * projection.clamp(0.0, 1.0))
 }
 
 fn movement_speed(player: &Player, sprinting: bool) -> f32 {

@@ -266,6 +266,108 @@ fn away_ai_pass_waits_for_ball_contact_and_records_its_origin() {
         .is_some_and(|origin| origin.side == Side::Away && origin.player_id == 9));
 }
 
+#[test]
+fn away_ai_pass_prefers_a_clear_lane_over_the_nearest_blocked_receiver() {
+    let mut game = live_match(1244, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    for player in &mut game.away {
+        player.position = Vec3::new(-10.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[9].position = Vec3::new(-15.0, 0.0, 0.0);
+    game.away[8].position = Vec3::new(-22.0, 0.0, 0.0);
+    game.away[7].position = Vec3::new(-20.0, 10.0, 0.0);
+    for player in &mut game.home {
+        player.position = Vec3::new(-30.0, if player.id % 2 == 0 { 33.0 } else { -33.0 }, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.home[0].position = Vec3::new(-20.0, 0.0, 0.0);
+    game.ball.position = Vec3::new(-15.0, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(owner);
+
+    game.apply_kick(
+        Side::Away,
+        owner.player_id,
+        gameplay::KickAction::Pass,
+        Input::default(),
+    );
+
+    assert!(game.ball.velocity.x < -1.0);
+    assert!(game.ball.velocity.y > 1.0);
+    assert!(game
+        .pending_pass
+        .is_some_and(|origin| origin.side == Side::Away && origin.player_id == 9));
+}
+
+#[test]
+fn away_ai_pass_avoids_an_open_but_offside_receiver() {
+    let mut game = live_match(1245, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    for player in &mut game.away {
+        player.sent_off = !matches!(player.id, 7..=9);
+        player.position = Vec3::new(-8.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[9].position = Vec3::new(-15.0, 0.0, 0.0);
+    game.away[8].position = Vec3::new(-18.0, 10.0, 0.0);
+    game.away[7].position = Vec3::new(-35.0, -20.0, 0.0);
+    for player in &mut game.home {
+        player.position = Vec3::new(-30.0, if player.id % 2 == 0 { 33.0 } else { -33.0 }, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.home[0].position = Vec3::new(-18.0, 8.0, 0.0);
+    game.ball.position = Vec3::new(-15.0, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(owner);
+
+    game.apply_kick(
+        Side::Away,
+        owner.player_id,
+        gameplay::KickAction::Pass,
+        Input::default(),
+    );
+
+    assert_ne!(game.offside_candidates[Side::Away.index()] & (1 << 7), 0);
+    assert!(game.ball.velocity.x < -1.0);
+    assert!(game.ball.velocity.y > 1.0);
+}
+
+#[test]
+fn human_home_pass_keeps_the_nearest_receiver_target() {
+    let mut game = live_match(1246, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Home,
+        player_id: 9,
+    };
+    for player in &mut game.home {
+        player.position = Vec3::new(20.0, 25.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.home[9].position = Vec3::ZERO;
+    game.home[8].position = Vec3::new(3.0, 0.0, 0.0);
+    game.home[7].position = Vec3::new(0.0, 7.0, 0.0);
+    game.possession = Some(owner);
+    game.ball.position = Vec3::new(0.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.apply_kick(
+        Side::Home,
+        owner.player_id,
+        gameplay::KickAction::Pass,
+        Input::default(),
+    );
+
+    assert!(game.ball.velocity.x > 1.0);
+    assert!(game.ball.velocity.y.abs() < 0.1);
+}
+
 fn advance_to_second_half(game: &mut Match) {
     let steps = (game.settings.half_seconds / game.settings.fixed_dt).ceil() as usize + 2;
     for _ in 0..steps {
