@@ -8,7 +8,7 @@ This build is a playable prototype and engineering foundation, not the requested
 - A basic crowd-like collection of generated meshes is present, but not instanced or animated as a responsive crowd. The 60 FPS Intel UHD target has not been measured.
 - 4× MSAA and batched HUD rendering are present. Directional shadow maps/PCF, hemisphere lighting, tone mapping/fog/sky polish, GPU skeletal skinning and the requested performance profiler are not implemented.
 - Player geometry is a low-poly procedural model, not the complete 3k–6k-triangle anatomical player with all kit/hair/skin/goalkeeper variants and procedural number atlas. The `--viewer` flag currently only selects a viewer-labelled screen; it does not cycle through every model variant.
-- `--screenshot` uses hidden-window offscreen readback and attempts a fallback adapter, but no PNG has been generated in this display-less sandbox. Validate it on Windows/WARP or a machine with a graphics adapter. GPU capture should be skipped on test hosts where no compatible adapter exists.
+- `--screenshot` uses hidden-window offscreen readback and attempts a fallback adapter, but no PNG has been generated in this display-less sandbox. Windows CI reached the capture pass and found a HUD/depth attachment mismatch; a compatible depth state with writes disabled has been applied locally and awaits the next CI run. GPU capture should be skipped on test hosts where no compatible adapter exists.
 
 ## Animation and match simulation
 
@@ -27,8 +27,8 @@ This build is a playable prototype and engineering foundation, not the requested
 
 ## Delivery and verification
 
-- The public GitHub repository has bootstrap commit `adf813c` on `main`; PR #1 (`fix/windows-ci-clippy`) is open. Windows formatting, Clippy and workspace tests passed, but the original CI smoke-test step failed because it included first-time compilation in its 60-second timer. A workflow fix is awaiting a fresh Windows run. No merge, release artifact, prerelease or v1.0 tag has been produced.
-- Linux validation passed locally. The PR CI verified Windows formatting, Clippy and workspace tests. Windows release compilation/package contents, completion of the corrected timed smoke test, screenshot fallback/WARP and the final downloaded executable remain to be verified.
+- The public GitHub repository has bootstrap commit `adf813c` on `main`; PR #1 (`fix/windows-ci-clippy`) is open. Windows formatting, Clippy, workspace tests and the corrected timed smoke test pass. The latest run failed at the screenshot probe on the HUD/depth mismatch; its local correction is awaiting another Windows run. No merge, release artifact, prerelease or v1.0 tag has been produced.
+- Linux validation passed locally. The PR CI verified Windows formatting, Clippy, workspace tests and the 90-minute smoke test. Windows release compilation/package contents, screenshot PNG generation after the fix, and the final downloaded executable remain to be verified.
 - The repository was empty at project start, so the bootstrap commit had to establish `main` directly. Subsequent change is now being handled on a dedicated branch and pull request; continue milestone work through branches and green PRs.
 
 These are explicit cuts, not implemented features. They remain open work rather than TODO stubs disguised as completion.
