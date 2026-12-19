@@ -240,6 +240,62 @@ fn away_ai_shot_waits_for_ball_contact_and_keeps_its_kick_animation() {
 }
 
 #[test]
+fn away_ai_shot_targets_the_open_goal_side() {
+    let mut game = live_match(1247, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    for player in &mut game.home {
+        player.position = Vec3::new(-35.0, if player.id % 2 == 0 { 30.0 } else { -30.0 }, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.home[0].position = Vec3::new(-51.5, -2.4, 0.0);
+    game.away[9].position = Vec3::new(-40.0, 0.0, 0.0);
+    game.possession = Some(owner);
+    game.ball.position = Vec3::new(-40.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.apply_kick(
+        Side::Away,
+        owner.player_id,
+        gameplay::KickAction::Shot,
+        Input::default(),
+    );
+
+    assert!(game.ball.velocity.x < -1.0);
+    assert!(game.ball.velocity.y > 1.0);
+}
+
+#[test]
+fn human_home_shot_keeps_center_target_when_keeper_shifts() {
+    let mut game = live_match(1248, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Home,
+        player_id: 9,
+    };
+    for player in &mut game.away {
+        player.position = Vec3::new(35.0, if player.id % 2 == 0 { 30.0 } else { -30.0 }, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[0].position = Vec3::new(51.5, -2.4, 0.0);
+    game.home[9].position = Vec3::new(40.0, 0.0, 0.0);
+    game.possession = Some(owner);
+    game.ball.position = Vec3::new(40.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    game.apply_kick(
+        Side::Home,
+        owner.player_id,
+        gameplay::KickAction::Shot,
+        Input::default(),
+    );
+
+    assert!(game.ball.velocity.x > 1.0);
+    assert!(game.ball.velocity.y.abs() < 2.0);
+}
+
+#[test]
 fn away_ai_pass_waits_for_ball_contact_and_records_its_origin() {
     let mut game = live_match(1243, quick()).expect("valid settings");
     let owner = Possession {

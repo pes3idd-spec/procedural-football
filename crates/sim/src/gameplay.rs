@@ -359,6 +359,45 @@ impl Match {
         }
     }
 
+    fn ai_shot_target(&self, side: Side) -> Vec3 {
+        const TARGET_FRACTIONS: [f32; 5] = [-0.72, -0.36, 0.0, 0.36, 0.72];
+
+        let goal_x = self.settings.field_length * 0.5 * self.attacking_sign(side);
+        let usable_half_width = (self.settings.goal_width * 0.5 - self.ball.radius - 0.06).max(0.0);
+        let defenders = if side == Side::Home {
+            &self.away
+        } else {
+            &self.home
+        };
+        let from = Vec3::new(self.ball.position.x, self.ball.position.y, 0.0);
+        let target_y = TARGET_FRACTIONS
+            .into_iter()
+            .map(|fraction| {
+                let y = usable_half_width * fraction;
+                let target = Vec3::new(goal_x, y, 0.0);
+                let clearance = defenders
+                    .iter()
+                    .filter(|defender| !defender.sent_off)
+                    .map(|defender| {
+                        point_segment_distance(
+                            Vec3::new(defender.position.x, defender.position.y, 0.0),
+                            from,
+                            target,
+                        )
+                    })
+                    .fold(20.0_f32, f32::min);
+                let centrality = (1.0 - y.abs() / usable_half_width.max(1.0e-4)).clamp(0.0, 1.0);
+                (clearance + centrality * 0.15, y)
+            })
+            .max_by(|(score_a, y_a), (score_b, y_b)| {
+                score_a.total_cmp(score_b).then_with(|| y_b.total_cmp(y_a))
+            })
+            .map(|(_, y)| y)
+            .unwrap_or(0.0);
+
+        Vec3::new(goal_x, target_y, 0.9)
+    }
+
     fn pass_offside_candidates(&self, side: Side, passer_id: usize) -> u16 {
         if !self.settings.offside_enabled {
             return 0;
@@ -432,11 +471,19 @@ impl Match {
         }
         if action == KickAction::Shot {
             self.offside_candidates = [0; 2];
-            let goal = Vec3::new(
-                self.settings.field_length * 0.5 * self.attacking_sign(side),
-                0.0,
-                0.9,
-            );
+            let human_controlled = side == Side::Home
+                && self
+                    .controlled()
+                    .is_some_and(|controlled| controlled.id == player_id);
+            let goal = if human_controlled {
+                Vec3::new(
+                    self.settings.field_length * 0.5 * self.attacking_sign(side),
+                    0.0,
+                    0.9,
+                )
+            } else {
+                self.ai_shot_target(side)
+            };
             let aim = (goal - self.ball.position).normalize();
             let spread = (self.rng.unit_f32() - 0.5) * 0.10;
             let direction = Vec3::new(aim.x, aim.y + spread, aim.z.max(0.04)).normalize();
