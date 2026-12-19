@@ -96,6 +96,13 @@ pub struct RestartState {
     pub ticks_remaining: u16,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PendingAdvantage {
+    victim: Possession,
+    position: Vec3,
+    ticks_remaining: u16,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PassOrigin {
     side: Side,
@@ -347,6 +354,7 @@ pub struct Match {
     /// Active out-of-play restart countdown, if any.
     pub restart: Option<RestartState>,
     throw_in_taker: Option<Possession>,
+    pending_advantage: Option<PendingAdvantage>,
     pending_restart: Option<RestartState>,
     pending_kickoff: Option<Side>,
     restart_release_latched: bool,
@@ -438,6 +446,7 @@ impl Match {
             last_touch: None,
             restart: None,
             throw_in_taker: None,
+            pending_advantage: None,
             pending_restart: None,
             pending_kickoff: None,
             restart_release_latched: false,
@@ -572,6 +581,7 @@ impl Match {
         }
         self.possession = None;
         self.throw_in_taker = None;
+        self.pending_advantage = None;
         self.pending_pass = None;
         self.offside_candidates = [0; 2];
         self.pending_restart = None;
@@ -660,6 +670,7 @@ impl Match {
         self.offside_candidates = [0; 2];
         self.pending_restart = None;
         self.throw_in_taker = None;
+        self.pending_advantage = None;
         self.pending_kickoff = None;
         self.goal_pause = 0;
         self.restart = Some(RestartState {
@@ -776,13 +787,15 @@ impl Match {
             self.half_time += dt;
             if self.half_time >= self.settings.half_seconds {
                 self.half_time = self.settings.half_seconds;
-                self.phase = if self.phase == MatchPhase::FirstHalf {
-                    MatchPhase::HalfTime
-                } else {
-                    MatchPhase::Finished
-                };
-                self.steps = self.steps.saturating_add(1);
-                return Ok(());
+                if self.pending_advantage.is_none() {
+                    self.phase = if self.phase == MatchPhase::FirstHalf {
+                        MatchPhase::HalfTime
+                    } else {
+                        MatchPhase::Finished
+                    };
+                    self.steps = self.steps.saturating_add(1);
+                    return Ok(());
+                }
             }
         }
         self.steps = self.steps.saturating_add(1);
@@ -894,12 +907,16 @@ impl Match {
             }
             self.detect_goal(previous_ball_position);
             if self.goal_pause == 0 {
+                if self.recall_advantage_for_boundary(input) {
+                    return Ok(());
+                }
                 self.start_restart(exit, input);
             }
             return Ok(());
         }
         self.resolve_player_ball_collisions(input);
         self.detect_goal(previous_ball_position);
+        self.advance_pending_advantage(input);
         Ok(())
     }
 
@@ -955,6 +972,21 @@ impl Match {
             add(&mut h, 1);
             add(&mut h, taker.side.index() as u64);
             add(&mut h, taker.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(advantage) = self.pending_advantage {
+            add(&mut h, 1);
+            add(&mut h, advantage.victim.side.index() as u64);
+            add(&mut h, advantage.victim.player_id as u64);
+            for value in [
+                advantage.position.x,
+                advantage.position.y,
+                advantage.position.z,
+            ] {
+                float(&mut h, value);
+            }
+            add(&mut h, u64::from(advantage.ticks_remaining));
         } else {
             add(&mut h, 0);
         }

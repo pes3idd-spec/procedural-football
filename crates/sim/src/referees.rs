@@ -1,6 +1,6 @@
 //! Tackle contests and narrow deterministic foul decisions.
 
-use super::{Input, Match, Possession, RestartKind, Side};
+use super::{Input, Match, PendingAdvantage, Possession, RestartKind, Side};
 use glam::Vec3;
 
 const STANDING_TACKLE_REACH: f32 = 1.2;
@@ -8,6 +8,7 @@ const SLIDE_TACKLE_REACH: f32 = 1.6;
 const SLIDE_BALL_REACH: f32 = 0.9;
 const PENALTY_AREA_DEPTH: f32 = 16.5;
 const PENALTY_AREA_HALF_WIDTH: f32 = 20.15;
+const ADVANTAGE_DURATION_TICKS: u16 = 120;
 
 impl Match {
     pub(super) fn resolve_tackle(
@@ -93,6 +94,16 @@ impl Match {
     ) {
         if self.inside_penalty_area(victim.side, position) {
             self.award_penalty(fouler, victim, input);
+        } else if position.x * self.attacking_sign(victim.side) >= self.settings.field_length * 0.1
+            && self.possession == Some(victim)
+        {
+            self.record_foul(fouler);
+            self.last_touch = Some(victim);
+            self.pending_advantage = Some(PendingAdvantage {
+                victim,
+                position,
+                ticks_remaining: ADVANTAGE_DURATION_TICKS,
+            });
         } else {
             self.award_direct_free_kick(fouler, victim, position, input);
         }
@@ -143,5 +154,61 @@ impl Match {
                 self.stats.away_fouls = self.stats.away_fouls.saturating_add(1);
             }
         }
+    }
+
+    pub(super) fn advance_pending_advantage(&mut self, input: Input) {
+        let Some(mut advantage) = self.pending_advantage else {
+            return;
+        };
+        if self.goal_pause > 0 {
+            self.pending_advantage = None;
+            return;
+        }
+        if self
+            .possession
+            .is_some_and(|owner| owner.side != advantage.victim.side)
+        {
+            self.pending_advantage = None;
+            self.award_advantage_direct_free_kick(advantage, input);
+            return;
+        }
+
+        advantage.ticks_remaining = advantage.ticks_remaining.saturating_sub(1);
+        if advantage.ticks_remaining == 0 {
+            self.pending_advantage = None;
+            if !self
+                .possession
+                .is_some_and(|owner| owner.side == advantage.victim.side)
+            {
+                self.award_advantage_direct_free_kick(advantage, input);
+            }
+        } else {
+            self.pending_advantage = Some(advantage);
+        }
+    }
+
+    pub(super) fn recall_advantage_for_boundary(&mut self, input: Input) -> bool {
+        let Some(advantage) = self.pending_advantage.take() else {
+            return false;
+        };
+        self.award_advantage_direct_free_kick(advantage, input);
+        true
+    }
+
+    fn award_advantage_direct_free_kick(&mut self, advantage: PendingAdvantage, input: Input) {
+        self.last_touch = Some(advantage.victim);
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let restart_position = Vec3::new(
+            advantage.position.x.clamp(-field_x + 0.5, field_x - 0.5),
+            advantage.position.y.clamp(-field_y + 0.5, field_y - 0.5),
+            self.ball.radius,
+        );
+        self.start_dead_ball_restart(
+            RestartKind::DirectFreeKick,
+            advantage.victim.side,
+            restart_position,
+            input,
+        );
     }
 }

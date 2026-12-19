@@ -98,13 +98,19 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Map `K` to a rising-edge standing tackle and `L` to a rising-edge slide tackle for the Home-controlled player. Resolve this slice only against an Away ball carrier; standing tackles win when both carrier and ball are within 1.2 m, while a slide wins cleanly when the carrier is within 1.6 m and the ball within 0.9 m. A standing attempt within 1.2 m of the carrier that misses the ball is a foul. The attempt and input latches participate in deterministic match state.
 - Treat a close missed standing or slide tackle as a foul. Outside the carrier's penalty area, award the direct free kick to the victim at the clamped ball location, pause the clock for the existing 60-tick restart, stage Away's opposing three-player wall at up to 9.15 m, and re-stage it through the countdown. Home must press `R` freshly to release; Away AI releases automatically with the bounded 22 m/s horizontal and 5 m/s vertical profile. Hash foul/restart statistics and restart/wall player state through the normal match state.
-- Detection remains limited to close missed Home standing/slide tackles against an Away carrier. Other standing-foul cases, Away AI tackles, advantage, cards, referee animation and stoppage time remain explicit M5 work.
+- Detection remains limited to close missed Home standing/slide tackles against an Away carrier. Other standing-foul cases, Away AI tackles, broader advantage coverage beyond the bounded window below, cards, referee animation and stoppage time remain explicit M5 work.
 
 ### M5 penalty restart slice
 
 - For an implemented close missed Home slide or standing tackle against an Away carrier, call a foul and award an in-box penalty when the ball is in the carrier's penalty area. Place it on the center axis 11 m from the goal line for the current attacking direction, so halftime end switches reverse the mark correctly. Count penalty awards and include both restart kind and count in deterministic state hashing.
 - Reuse the 60-tick dead-ball countdown and awarded-side possession. Do not stage a direct-free-kick wall; release the ball using the existing Home fresh-`R` or Away automatic path with a bounded 27 m/s horizontal and 1.5 m/s vertical profile. This is a playable, deterministic restart, not a calibrated shot or referee/keeper animation; other-player encroachment staging and penalty-specific keeper saves are not included.
-- Foul coverage remains restricted to close missed Home standing/slide tackles against Away carriers. Other foul types, Away AI tackles, advantage, cards, dismissals and stoppage time remain separate M5 gaps.
+- Foul coverage remains restricted to close missed Home standing/slide tackles against Away carriers. Other foul types, Away AI tackles, broader advantage coverage beyond the bounded window below, cards, dismissals and stoppage time remain separate M5 gaps.
+
+### M5 bounded missed-tackle advantage
+
+- Apply advantage only to a covered missed Home standing/slide tackle against an Away carrier when the foul occurs outside the penalty area and at least 10% of pitch length beyond midfield in the fouled side's attacking direction. Keep penalty-area fouls immediate penalties.
+- Continue play for 120 fixed ticks (2 seconds) while the fouled side has a chance to establish possession. If it does so within the window, clear the pending foul; otherwise, opponent possession, a boundary exit before advantage materializes, or timer expiry awards the direct free kick at the stored foul spot. Hash the pending foul and timer, and clear them on goal/dead-ball transitions.
+- This bounded heuristic keeps advantage deterministic without prematurely adding an unverified referee presentation or a sprawling law model. It does not cover other foul types, contexts outside the attacking-progress threshold, cards, dismissals or stoppage time; these remain M5 work.
 
 ### M5 throw-in release profile
 

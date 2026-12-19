@@ -1860,6 +1860,154 @@ fn missed_standing_tackle_outside_penalty_area_awards_a_direct_free_kick() {
     assert_eq!(game.state_hash(), twin.state_hash());
 }
 
+fn missed_tackle_with_advantage(seed: u64) -> Match {
+    let mut game = live_match(seed, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.controlled_player = 9;
+    game.home[9].position = Vec3::new(-19.0, 0.0, 0.0);
+    game.home[9].velocity = Vec3::ZERO;
+    game.away[9].position = Vec3::new(-20.0, 0.0, 0.0);
+    game.away[9].velocity = Vec3::ZERO;
+    game.possession = Some(carrier);
+    game.ball.position = Vec3::new(-20.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+
+    assert!(game.resolve_tackle(true, false, Input::default()));
+    game
+}
+
+#[test]
+fn missed_tackle_in_attacking_half_starts_advantage_without_a_restart() {
+    let game = missed_tackle_with_advantage(2106);
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+
+    let advantage = game.pending_advantage.expect("advantage window");
+    assert_eq!(advantage.victim, carrier);
+    assert_eq!(advantage.position, Vec3::new(-20.58, 0.0, game.ball.radius));
+    assert_eq!(advantage.ticks_remaining, 120);
+    assert_eq!(game.possession, Some(carrier));
+    assert!(game.restart.is_none());
+    assert_eq!(game.stats.home_fouls, 1);
+    assert_eq!(game.stats.direct_free_kicks, 0);
+}
+
+#[test]
+fn fixed_step_advances_advantage_while_match_clock_runs() {
+    let mut game = missed_tackle_with_advantage(2111);
+    let mut twin = game.clone();
+    game.pending_advantage
+        .as_mut()
+        .expect("advantage window")
+        .ticks_remaining = 2;
+    twin.pending_advantage
+        .as_mut()
+        .expect("twin advantage window")
+        .ticks_remaining = 2;
+    let time_before = game.half_time;
+
+    game.step(Input::default())
+        .expect("advance the live advantage");
+    twin.step(Input::default())
+        .expect("advance the twin advantage");
+
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert_eq!(
+        game.pending_advantage
+            .expect("one advantage tick remains")
+            .ticks_remaining,
+        1
+    );
+    assert!(game.half_time > time_before);
+    assert!(game.restart.is_none());
+}
+
+#[test]
+fn advantage_expires_as_play_on_when_fouled_side_keeps_possession() {
+    let mut game = missed_tackle_with_advantage(2107);
+    let mut twin = game.clone();
+    let ticks = game
+        .pending_advantage
+        .expect("advantage window")
+        .ticks_remaining;
+
+    for _ in 1..ticks {
+        game.advance_pending_advantage(Input::default());
+        twin.advance_pending_advantage(Input::default());
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+    assert_eq!(
+        game.pending_advantage
+            .expect("one advantage tick remains")
+            .ticks_remaining,
+        1
+    );
+
+    game.advance_pending_advantage(Input::default());
+    twin.advance_pending_advantage(Input::default());
+
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(game.pending_advantage.is_none());
+    assert!(game.restart.is_none());
+    assert_eq!(game.stats.direct_free_kicks, 0);
+    assert_eq!(game.possession.map(|owner| owner.side), Some(Side::Away));
+}
+
+#[test]
+fn lost_advantage_awards_direct_free_kick_at_original_foul_spot() {
+    let mut game = missed_tackle_with_advantage(2108);
+    let mut twin = game.clone();
+    game.possession = Some(Possession {
+        side: Side::Home,
+        player_id: 9,
+    });
+    twin.possession = game.possession;
+
+    game.advance_pending_advantage(Input::default());
+    twin.advance_pending_advantage(Input::default());
+
+    let restart = game.restart.expect("recalled direct free kick");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(restart.position, Vec3::new(-20.58, 0.0, game.ball.radius));
+    assert_eq!(game.stats.home_fouls, 1);
+    assert_eq!(game.stats.direct_free_kicks, 1);
+    assert!(game.pending_advantage.is_none());
+    assert_eq!(game.possession, None);
+    assert_eq!(game.state_hash(), twin.state_hash());
+}
+
+#[test]
+fn advantage_rolls_back_on_boundary_before_play_on_materializes() {
+    let mut game = missed_tackle_with_advantage(2109);
+
+    assert!(game.recall_advantage_for_boundary(Input::default()));
+
+    let restart = game.restart.expect("foul restart after failed advantage");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(restart.position, Vec3::new(-20.58, 0.0, game.ball.radius));
+    assert_eq!(game.stats.direct_free_kicks, 1);
+}
+
+#[test]
+fn pending_advantage_participates_in_deterministic_state_hash() {
+    let game = missed_tackle_with_advantage(2110);
+    let mut changed = game.clone();
+    changed
+        .pending_advantage
+        .as_mut()
+        .expect("advantage window")
+        .ticks_remaining -= 1;
+
+    assert_ne!(game.state_hash(), changed.state_hash());
+}
+
 #[test]
 fn missed_standing_tackle_inside_penalty_area_awards_a_penalty() {
     let mut game = live_match(2105, quick()).expect("valid settings");

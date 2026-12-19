@@ -191,6 +191,7 @@ impl Match {
         self.pending_kickoff = Some(scoring_side.opponent());
         self.possession = None;
         self.pending_pass = None;
+        self.pending_advantage = None;
         self.offside_candidates = [0; 2];
         self.goal_pause = 60;
     }
