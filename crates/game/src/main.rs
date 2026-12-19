@@ -374,7 +374,7 @@ impl GameApp {
             self.last_fps_sample = now;
         }
         self.goal_toast_seconds = (self.goal_toast_seconds - wall_dt).max(0.0);
-        if self.paused {
+        if self.paused || self.viewer_mode {
             self.just_pressed.clear();
             return;
         }
@@ -480,6 +480,22 @@ impl GameApp {
 
     fn make_player_frames(&mut self) {
         self.players.clear();
+        if self.viewer_mode {
+            let columns = 6;
+            for index in 0..render::PLAYER_CATALOG_LEN {
+                let column = index % columns;
+                let row = index / columns;
+                self.players.push(PlayerFrame {
+                    position: Vec3::new((column as f32 - 2.5) * 2.5, (row as f32 - 1.0) * 2.8, 0.0),
+                    velocity: Vec3::ZERO,
+                    team: 0,
+                    goalkeeper: false,
+                    controlled: false,
+                    catalog_index: Some(index),
+                });
+            }
+            return;
+        }
         self.players
             .extend(self.match_state.home.iter().map(|player| PlayerFrame {
                 position: player.position,
@@ -487,6 +503,7 @@ impl GameApp {
                 team: 0,
                 goalkeeper: player.id == 0,
                 controlled: player.id == self.match_state.controlled_player,
+                catalog_index: None,
             }));
         self.players
             .extend(self.match_state.away.iter().map(|player| PlayerFrame {
@@ -495,6 +512,7 @@ impl GameApp {
                 team: 1,
                 goalkeeper: player.id == 0,
                 controlled: false,
+                catalog_index: None,
             }));
     }
 
@@ -541,7 +559,7 @@ impl GameApp {
         );
         if self.viewer_mode {
             self.canvas
-                .rect(16.0, 78.0, 172.0, 26.0, [0.03, 0.05, 0.08, 0.8]);
+                .rect(16.0, 78.0, 360.0, 44.0, [0.03, 0.05, 0.08, 0.88]);
             self.canvas.text(
                 24.0,
                 86.0,
@@ -549,11 +567,20 @@ impl GameApp {
                 "PROCEDURAL VIEWER",
                 [0.88, 0.91, 0.95, 1.0],
             );
+            self.canvas.text(
+                24.0,
+                104.0,
+                0.8,
+                "18 MODELS  6 SKIN TONES  5 HAIR  5 KITS  2 GK",
+                [0.68, 0.82, 0.91, 1.0],
+            );
         }
         self.canvas
             .rect(0.0, h - 44.0, w, 44.0, [0.035, 0.055, 0.08, 0.88]);
         let controls = if self.fly_mode {
             "FLY CAMERA  WASD MOVE  Q/E UP/DOWN  ARROWS LOOK  SHIFT FAST  C EXIT"
+        } else if self.viewer_mode {
+            "MODEL CATALOG  18 VARIANTS  C FLY CAMERA  ESC PAUSE"
         } else {
             "WASD MOVE  SPACE PASS  J SHOOT  SHIFT SPRINT  TAB SWITCH  C FLY  ESC PAUSE"
         };
@@ -652,6 +679,7 @@ impl GameApp {
             fps: self.fps,
             sim_ticks: self.match_state.steps,
             fly_camera: self.fly_mode.then_some(self.fly_camera),
+            viewer_mode: self.viewer_mode,
         };
         if let Some(renderer) = &mut self.renderer {
             match renderer.render(&scene, &self.canvas) {
@@ -711,6 +739,7 @@ impl ApplicationHandler for GameApp {
                         fps: self.fps,
                         sim_ticks: self.match_state.steps,
                         fly_camera: self.fly_mode.then_some(self.fly_camera),
+                        viewer_mode: self.viewer_mode,
                     };
                     let result = self
                         .renderer

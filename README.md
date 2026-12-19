@@ -37,7 +37,7 @@ football.exe --headless-sim --seed 1 --minutes 90
 football.exe --screenshot match.png
 ```
 
-`--headless-sim` runs a deterministic seeded simulation and prints its final score, state hash and elapsed time. `--minutes` accepts 1–180; the value is the full match duration, split into two halves. `--screenshot` creates a PNG from a hidden native window using offscreen `wgpu` readback; it tries a fallback/WARP adapter if the preferred adapter cannot be created. `--viewer` currently selects a viewer-labelled display mode; the full kit/animation browser is still outstanding.
+`--headless-sim` runs a deterministic seeded simulation and prints its final score, state hash and elapsed time. `--minutes` accepts 1–180; the value is the full match duration, split into two halves. `--screenshot` creates a PNG from a hidden native window using offscreen `wgpu` readback; it tries a fallback/WARP adapter if the preferred adapter cannot be created. On the M2 development branch, `--viewer` displays an 18-player appearance catalog (hairstyle, skin-tone, kit-pattern and goalkeeper showcases) in a six-by-three lineup. The M2 viewer is not part of the published `v0.1.0` binary; Windows CI and GPU rendering verification for this branch are pending. Models include bind skeleton/weight data, but are not animated or runtime-skinned yet.
 
 ## Build from source
 

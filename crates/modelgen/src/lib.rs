@@ -6,6 +6,18 @@
 
 use glam::{Mat4, Vec3};
 
+mod atlas;
+mod character;
+mod skeleton;
+
+pub use atlas::{KitAtlas, KitAtlasError, KitPattern};
+pub use character::football_player;
+pub use character::{
+    generate_player_model, player_appearance_catalog, GeneratedPlayer, HairStyle, PlayerAppearance,
+    PlayerGenerationError, SkinTone, PLAYER_CATALOG_LEN,
+};
+pub use skeleton::{skin_weights, Bone, BoneId, SkinWeights, BONE_COUNT, PLAYER_SKELETON};
+
 /// A packed vertex with position, unit normal, and linear RGBA color.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -503,8 +515,8 @@ pub fn stadium_shell(
     m
 }
 
-/// Colors used by the stylized football player generator.
-#[derive(Clone, Copy, Debug)]
+/// Colors used by the procedural football player generator.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerColors {
     /// Skin tone.
     pub skin: [f32; 4],
@@ -527,45 +539,6 @@ impl Default for PlayerColors {
             boots: [0.04, 0.04, 0.05, 1.0],
         }
     }
-}
-fn add_shape(out: &mut Mesh, mut m: Mesh, pos: Vec3) {
-    m.transform(Mat4::from_translation(pos));
-    let _ = out.merge(&m);
-}
-/// Builds a readable approximately 1.8 m tall stylized humanoid player at the origin.
-pub fn football_player(colors: PlayerColors) -> Mesh {
-    let mut m = Mesh::new();
-    add_shape(
-        &mut m,
-        uv_sphere(0.12, 8, 12, colors.skin),
-        Vec3::new(0.0, 1.68, 0.0),
-    );
-    add_shape(
-        &mut m,
-        cylinder(0.24, 0.18, 0.48, 12, colors.shirt),
-        Vec3::new(0.0, 1.32, 0.0),
-    );
-    add_shape(
-        &mut m,
-        box_mesh(Vec3::new(0.38, 0.20, 0.24), colors.shorts),
-        Vec3::new(0.0, 0.98, 0.0),
-    );
-    for s in [-1.0, 1.0] {
-        add_shape(
-            &mut m,
-            cylinder(0.075, 0.06, 0.60, 10, colors.socks),
-            Vec3::new(s * 0.11, 0.58, 0.0),
-        );
-        add_shape(
-            &mut m,
-            box_mesh(Vec3::new(0.13, 0.09, 0.25), colors.boots),
-            Vec3::new(s * 0.11, 0.045, 0.04),
-        );
-        let mut arm = capsule(0.065, 0.54, 10, colors.skin);
-        arm.transform(Mat4::from_rotation_z(s * 0.18));
-        add_shape(&mut m, arm, Vec3::new(s * 0.29, 1.33, 0.0));
-    }
-    m
 }
 /// Builds a colored football with a dark panel pattern approximation.
 pub fn football_ball(radius: f32, base: [f32; 4], panel: [f32; 4]) -> Mesh {
