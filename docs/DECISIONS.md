@@ -106,6 +106,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Reuse the 60-tick dead-ball countdown and awarded-side possession. Do not stage a direct-free-kick wall; release the ball using the existing Home fresh-`R` or Away automatic path with a bounded 27 m/s horizontal and 1.5 m/s vertical profile. This is a playable, deterministic restart, not a calibrated shot or referee/keeper animation; other-player encroachment staging and penalty-specific keeper saves are not included.
 - Foul coverage remains restricted to close missed Home standing/slide tackles against Away carriers. Other foul types, Away AI tackles, advantage, cards, dismissals and stoppage time remain separate M5 gaps.
 
+### M5 throw-in release profile
+
+- Keep the throw-in restart spot on the touchline after whole-ball exit; retain the existing countdown, nearest-taker selection and staging about 0.5 m inside the touchline. Home uses a fresh `R` edge after the countdown and Away releases automatically.
+- Launch the ball from `restart.position + Vec3::Z * 1.95` with a deterministic 9 m/s horizontal, 5.5 m/s upward profile, directed inward with a small attacking-direction component. The elevated release is an overhead-style playable throw, not an authored two-handed animation.
+- Full foot-fault/lifting calls, double-touch whistles, retake rules and a dedicated throw-in animation remain open M5 work.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

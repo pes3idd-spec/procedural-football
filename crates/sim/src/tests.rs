@@ -1626,6 +1626,10 @@ fn set_piece_release_profiles_point_into_play_and_are_deterministic() {
         if expected_y != 0.0 {
             assert!(game.ball.velocity.y * expected_y > 0.0);
         }
+        if kind == RestartKind::ThrowIn {
+            assert!(game.ball.position.z > 2.0);
+            assert!((game.ball.position.y - position.y).abs() < 1.0e-5);
+        }
 
         game.step(Input::default()).expect("advance released ball");
         twin.step(Input::default())

@@ -5,6 +5,7 @@ use glam::Vec3;
 
 const FREE_KICK_WALL_DISTANCE: f32 = 9.15;
 const FREE_KICK_WALL_SPACING: f32 = 1.1;
+const THROW_IN_RELEASE_HEIGHT: f32 = 1.95;
 
 impl Match {
     pub(super) fn stage_direct_free_kick_wall(&mut self, awarded_to: Side, position: Vec3) {
@@ -63,7 +64,12 @@ impl Match {
             RestartKind::ThrowIn => {
                 let inward_y = if restart.position.y >= 0.0 { -1.0 } else { 1.0 };
                 let direction = Vec3::new(attack_sign * 0.45, inward_y, 0.0).normalize();
-                (restart.position + Vec3::Z * 1.55, direction, 9.0, 5.5)
+                (
+                    restart.position + Vec3::Z * THROW_IN_RELEASE_HEIGHT,
+                    direction,
+                    9.0,
+                    5.5,
+                )
             }
             RestartKind::Corner => {
                 let field_y = self.settings.field_width * 0.5;
