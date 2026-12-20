@@ -8,6 +8,7 @@ const CONTROL_RADIUS: f32 = 0.92;
 const CONTROL_HEIGHT: f32 = 0.72;
 const MAX_CONTROL_RELATIVE_SPEED: f32 = 12.5;
 const DRIBBLE_OFFSET: f32 = 0.58;
+pub(super) const PLAYER_BALL_COLLISION_RADIUS: f32 = 0.42;
 const GOALKEEPER_CATCH_RADIUS: f32 = 1.25;
 const GOALKEEPER_CATCH_MAX_BALL_SPEED: f32 = 4.0;
 const GOALKEEPER_CATCH_MAX_BALL_HEIGHT: f32 = 0.72;
@@ -172,7 +173,7 @@ impl Match {
             };
             let offset = self.ball.position - player_position;
             let distance = offset.length();
-            let minimum = self.ball.radius + 0.42;
+            let minimum = self.ball.radius + PLAYER_BALL_COLLISION_RADIUS;
             if distance < minimum && distance > 1.0e-5 && self.ball.position.z < 1.6 {
                 let normal = offset / distance;
                 let touch = Possession { side, player_id };
@@ -541,7 +542,8 @@ impl Match {
                 let can_control = crossing.z <= CONTROL_HEIGHT
                     && distance <= CONTROL_RADIUS
                     && relative_speed <= MAX_CONTROL_RELATIVE_SPEED;
-                let physical_contact = crossing.z < 1.6 && distance <= self.ball.radius + 0.42;
+                let physical_contact =
+                    crossing.z < 1.6 && distance <= self.ball.radius + PLAYER_BALL_COLLISION_RADIUS;
                 (can_control || physical_contact).then_some((distance, owner, player.position))
             })
             .min_by(|(distance_a, owner_a, _), (distance_b, owner_b, _)| {

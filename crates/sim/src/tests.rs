@@ -1370,6 +1370,178 @@ fn goal_kick_stages_active_opponents_outside_penalty_area_for_both_sides_and_end
 }
 
 #[test]
+fn goal_kick_preplay_opponent_contact_retakes_for_both_sides_and_ends() {
+    for (side_index, side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1418 + (side_index * 2 + end_index) as u64;
+            let (mut game, _, restart_position) =
+                pending_goal_kick_by_side(seed, side, switched_ends);
+            let opponent_side = side.opponent();
+            let opponents = if opponent_side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            let intruder = opponents
+                .iter_mut()
+                .find(|player| player.id == 1)
+                .expect("opponent outfielder exists");
+            intruder.position = Vec3::new(restart_position.x, restart_position.y, 0.0);
+            intruder.velocity = Vec3::ZERO;
+            let mut twin = game.clone();
+
+            game.step(Input::default())
+                .expect("retake goal kick after pre-play opponent contact");
+            twin.step(Input::default())
+                .expect("repeat pre-play goal-kick contact deterministically");
+
+            assert_eq!(game.state_hash(), twin.state_hash());
+            let retake = game
+                .restart
+                .expect("opponent contact retakes the goal kick");
+            assert_eq!(retake.kind, RestartKind::GoalKick);
+            assert_eq!(retake.awarded_to, side);
+            assert_eq!(retake.position, restart_position);
+            assert_eq!(retake.ticks_remaining, RESTART_PAUSE_TICKS);
+            assert_eq!(game.pending_restart, None);
+            assert_eq!(game.possession, None);
+            assert_eq!(game.ball.position, restart_position);
+            assert_eq!(game.stats.goal_kicks, 2);
+
+            let mut repeat_twin = game.clone();
+            game.step(Input::default())
+                .expect("advance the single retake countdown");
+            repeat_twin
+                .step(Input::default())
+                .expect("advance deterministic retake countdown");
+            assert_eq!(game.state_hash(), repeat_twin.state_hash());
+            assert_eq!(game.stats.goal_kicks, 2, "retake must not repeat");
+            assert_eq!(
+                game.restart
+                    .expect("retake countdown remains active")
+                    .ticks_remaining,
+                RESTART_PAUSE_TICKS - 1
+            );
+        }
+    }
+}
+
+#[test]
+fn goal_kick_preplay_allows_teammate_or_keeper_contact_and_distant_opponent() {
+    for (side_index, side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (contact_index, contact_player_id) in [0, 1].into_iter().enumerate() {
+            let seed = 1422 + (side_index * 2 + contact_index) as u64;
+            let (mut game, taker, restart_position) = pending_goal_kick_by_side(seed, side, false);
+            let own_team = if side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            let teammate = own_team
+                .iter_mut()
+                .find(|player| player.id == contact_player_id && player.id != taker.player_id)
+                .expect("non-taker teammate or goalkeeper exists");
+            teammate.position = Vec3::new(restart_position.x, restart_position.y, 0.0);
+            teammate.velocity = Vec3::ZERO;
+
+            let goal_direction = -game.attacking_sign(side);
+            let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+            let opponents = if side == Side::Home {
+                &mut game.away
+            } else {
+                &mut game.home
+            };
+            let inside_but_distant = opponents
+                .iter_mut()
+                .find(|player| player.id == 1)
+                .expect("opponent outfielder exists");
+            inside_but_distant.position = Vec3::new(goal_line_x - goal_direction * 12.0, 0.0, 0.0);
+            inside_but_distant.velocity = Vec3::ZERO;
+            let mut twin = game.clone();
+
+            game.step(Input::default())
+                .expect("teammate contact or distant opponent does not retake");
+            twin.step(Input::default())
+                .expect("repeat permitted pre-play case deterministically");
+
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.stats.goal_kicks, 1);
+            assert_eq!(game.restart, None);
+            if side == Side::Home {
+                assert_eq!(
+                    game.pending_restart.expect("Home waits for release").kind,
+                    RestartKind::GoalKick
+                );
+            } else {
+                assert_eq!(game.pending_restart, None);
+                assert_eq!(game.restart_taker, Some(taker));
+                assert_eq!(game.goal_kick_own_goal_restriction, Some(taker));
+            }
+        }
+    }
+}
+
+#[test]
+fn goal_kick_opponent_contact_after_release_is_a_live_touch_not_a_retake() {
+    for (side_index, side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1426 + (side_index * 2 + end_index) as u64;
+            let (mut game, taker, _) = pending_goal_kick_by_side(seed, side, switched_ends);
+            for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+                if !(player.side == taker.side && player.id == taker.player_id) {
+                    player.position = Vec3::new(0.0, 30.0, 0.0);
+                    player.velocity = Vec3::ZERO;
+                }
+            }
+
+            let release_input = if side == Side::Home {
+                Input {
+                    restart_release: true,
+                    ..Input::default()
+                }
+            } else {
+                Input::default()
+            };
+            game.step(release_input)
+                .expect("release the goal kick into play");
+            assert_eq!(game.pending_restart, None);
+            assert_eq!(game.restart, None);
+            assert_eq!(game.stats.goal_kicks, 1);
+
+            let opponent_side = side.opponent();
+            let opponents = if opponent_side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            let receiver = opponents
+                .iter_mut()
+                .find(|player| player.id == 1)
+                .expect("opponent outfielder exists");
+            receiver.position = Vec3::new(game.ball.position.x, game.ball.position.y, 0.0);
+            receiver.velocity = Vec3::ZERO;
+            let expected_touch = Possession {
+                side: opponent_side,
+                player_id: receiver.id,
+            };
+            let mut twin = game.clone();
+
+            game.step(Input::default())
+                .expect("record a live opponent touch after the kick");
+            twin.step(Input::default())
+                .expect("repeat the post-release touch deterministically");
+
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.last_touch, Some(expected_touch));
+            assert_eq!(game.goal_kick_own_goal_restriction, None);
+            assert_eq!(game.stats.goal_kicks, 1);
+            assert_eq!(game.restart, None);
+            assert_eq!(game.pending_restart, None);
+        }
+    }
+}
+
+#[test]
 fn corner_stages_active_opponents_outside_arc_at_all_corners_and_end_states() {
     let minimum_distance = super::restarts::CORNER_OPPONENT_MIN_FLAGPOST_DISTANCE;
     for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
@@ -6382,6 +6554,70 @@ fn released_goal_kick_by_side(seed: u64, side: Side, switched_ends: bool) -> (Ma
     assert_eq!(game.goal_kick_own_goal_restriction, Some(taker));
     game.steps = game.steps.saturating_add(1);
     (game, taker)
+}
+
+fn pending_goal_kick_by_side(
+    seed: u64,
+    side: Side,
+    switched_ends: bool,
+) -> (Match, Possession, Vec3) {
+    let mut game = live_match(seed, quick()).expect("valid settings");
+    game.switched_ends = switched_ends;
+    let goal_direction = -game.attacking_sign(side);
+    let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+    let restart_position = Vec3::new(goal_line_x - goal_direction * 5.5, 0.0, game.ball.radius);
+    game.start_dead_ball_restart(
+        RestartKind::GoalKick,
+        side,
+        restart_position,
+        Input::default(),
+    );
+    game.restart
+        .as_mut()
+        .expect("goal-kick setup starts")
+        .ticks_remaining = 1;
+    game.step(Input::default()).expect("finish goal-kick setup");
+    assert_eq!(
+        game.pending_restart.expect("goal kick awaits release").kind,
+        RestartKind::GoalKick
+    );
+
+    let taker = Possession { side, player_id: 6 };
+    let taker_position = Vec3::new(
+        restart_position.x - game.attacking_sign(side) * 0.58,
+        restart_position.y,
+        0.0,
+    );
+    let team_index = if side == Side::Home {
+        game.home
+            .iter()
+            .position(|player| player.id == taker.player_id)
+    } else {
+        game.away
+            .iter()
+            .position(|player| player.id == taker.player_id)
+    }
+    .expect("selected test taker exists");
+    let team = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    let taker_player = team
+        .iter_mut()
+        .find(|player| player.id == taker.player_id)
+        .expect("selected test taker exists");
+    taker_player.position = taker_position;
+    taker_player.velocity = Vec3::ZERO;
+    game.possession = Some(taker);
+    game.last_touch = Some(taker);
+    game.ball.position = restart_position;
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    if side == Side::Home {
+        game.controlled_player = team_index;
+    }
+    (game, taker, restart_position)
 }
 
 fn released_kickoff_by_side(seed: u64, side: Side, switched_ends: bool) -> (Match, Possession) {

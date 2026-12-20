@@ -1,6 +1,7 @@
 //! Deterministic release profiles for awarded set pieces.
 
 use super::gameplay::GOALKEEPER_POST_CLEARANCE;
+use super::possession::PLAYER_BALL_COLLISION_RADIUS;
 use super::referees::{PENALTY_AREA_DEPTH, PENALTY_AREA_HALF_WIDTH};
 use super::{Input, Match, RestartKind, RestartState, Side};
 use glam::Vec3;
@@ -229,6 +230,31 @@ impl Match {
                 player.velocity = Vec3::ZERO;
             }
         }
+    }
+
+    /// Detects a player-ball contact that the live-play collision path would record.
+    /// Challenges without contact and the no-time-to-leave exception are not modeled.
+    pub(super) fn goal_kick_opponent_contacts_ball_before_play(&self, awarded_to: Side) -> bool {
+        let goal_direction = -self.attacking_sign(awarded_to);
+        let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+        let contact_distance = self.ball.radius + PLAYER_BALL_COLLISION_RADIUS;
+        let contact_distance_squared = contact_distance * contact_distance;
+        let opponents = if awarded_to == Side::Home {
+            &self.away
+        } else {
+            &self.home
+        };
+
+        opponents
+            .iter()
+            .filter(|player| !player.sent_off)
+            .any(|player| {
+                let depth = (goal_line_x - player.position.x) * goal_direction;
+                (0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                    && player.position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+                    && player.position.distance_squared(self.ball.position)
+                        < contact_distance_squared
+            })
     }
 
     pub(super) fn stage_penalty_goalkeeper_on_line(&mut self, awarded_to: Side) {

@@ -1035,6 +1035,17 @@ impl Match {
         if let Some(restart) = self.pending_restart {
             self.sync_possession_ball();
             self.switch_latched = input.switch_player;
+            if restart.kind == RestartKind::GoalKick
+                && self.goal_kick_opponent_contacts_ball_before_play(restart.awarded_to)
+            {
+                self.start_dead_ball_restart(
+                    RestartKind::GoalKick,
+                    restart.awarded_to,
+                    restart.position,
+                    input,
+                );
+                return Ok(());
+            }
             if restart.awarded_to != Side::Home || restart_release_edge {
                 self.release_pending_restart(restart, input);
             }
