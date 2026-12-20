@@ -299,6 +299,7 @@ impl Match {
         self.stats.goals = self.stats.goals.saturating_add(1);
         self.pending_kickoff = Some(scoring_side.opponent());
         self.possession = None;
+        self.goalkeeper_hand_control_ticks = None;
         self.pending_pass = None;
         self.pending_advantage = None;
         self.offside_candidates = [0; 2];

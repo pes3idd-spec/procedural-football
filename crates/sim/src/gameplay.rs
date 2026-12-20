@@ -541,6 +541,7 @@ impl Match {
         if self.record_live_ball_touch(owner, input) {
             return;
         }
+        self.goalkeeper_hand_control_ticks = None;
         if action == KickAction::Shot {
             self.offside_candidates = [0; 2];
             let human_controlled = side == Side::Home

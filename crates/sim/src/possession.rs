@@ -14,6 +14,7 @@ const GOALKEEPER_CATCH_MAX_BALL_HEIGHT: f32 = 0.72;
 const GOALKEEPER_HIGH_CATCH_MAX_BALL_SPEED: f32 = 8.0;
 const GOALKEEPER_HIGH_CATCH_MAX_BALL_HEIGHT: f32 = 2.1;
 const GOALKEEPER_HIGH_CATCH_PLANAR_RADIUS: f32 = 1.25;
+const GOALKEEPER_HAND_CONTROL_SECONDS: f64 = 8.0;
 
 impl Match {
     pub(super) fn sync_possession_ball(&mut self) {
@@ -29,6 +30,7 @@ impl Match {
         .map(|player| (player.position, player.velocity));
         let Some((position, velocity)) = player_state else {
             self.possession = None;
+            self.goalkeeper_hand_control_ticks = None;
             return;
         };
         let planar_velocity = Vec3::new(velocity.x, velocity.y, 0.0);
@@ -64,6 +66,7 @@ impl Match {
                 self.goalkeeper_high_catch_candidate(ball_position, ball_velocity)
             {
                 self.set_possession(receiver, input);
+                self.begin_goalkeeper_hand_control(receiver);
                 self.sync_possession_ball();
                 return;
             }
@@ -118,6 +121,7 @@ impl Match {
                 .map(|(_, owner)| owner);
             if let Some(receiver) = receiver {
                 self.set_possession(receiver, input);
+                self.begin_goalkeeper_hand_control(receiver);
                 self.sync_possession_ball();
                 return;
             }
@@ -247,7 +251,97 @@ impl Match {
             })
     }
 
+    fn begin_goalkeeper_hand_control(&mut self, owner: Possession) {
+        if owner.player_id != 0 || self.possession != Some(owner) {
+            return;
+        }
+        let keeper_position = match owner.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        }
+        .iter()
+        .find(|player| player.id == owner.player_id && !player.sent_off)
+        .map(|player| player.position);
+        if keeper_position
+            .is_some_and(|position| self.goalkeeper_inside_own_penalty_area(owner.side, position))
+        {
+            self.goalkeeper_hand_control_ticks = Some(0);
+        }
+    }
+
+    fn goalkeeper_inside_own_penalty_area(&self, side: Side, position: Vec3) -> bool {
+        let goal_direction = -self.attacking_sign(side);
+        let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+        let depth = (goal_line_x - position.x) * goal_direction;
+        (0.0..=PENALTY_AREA_DEPTH).contains(&depth) && position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+    }
+
+    pub(super) fn advance_goalkeeper_hand_control(&mut self, input: Input) -> bool {
+        let Some(ticks) = self.goalkeeper_hand_control_ticks else {
+            return false;
+        };
+        if !matches!(
+            self.phase,
+            super::MatchPhase::FirstHalf | super::MatchPhase::SecondHalf
+        ) || self.restart.is_some()
+            || self.pending_restart.is_some()
+            || self.goal_pause > 0
+        {
+            self.goalkeeper_hand_control_ticks = None;
+            return false;
+        }
+        let Some(owner) = self.possession.filter(|owner| owner.player_id == 0) else {
+            self.goalkeeper_hand_control_ticks = None;
+            return false;
+        };
+        let keeper_position = match owner.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        }
+        .iter()
+        .find(|player| player.id == owner.player_id && !player.sent_off)
+        .map(|player| player.position);
+        let Some(keeper_position) = keeper_position else {
+            self.goalkeeper_hand_control_ticks = None;
+            return false;
+        };
+        if !self.goalkeeper_inside_own_penalty_area(owner.side, keeper_position) {
+            self.goalkeeper_hand_control_ticks = None;
+            return false;
+        }
+
+        let next_ticks = ticks.saturating_add(1);
+        let exact_limit = GOALKEEPER_HAND_CONTROL_SECONDS / f64::from(self.settings.fixed_dt);
+        let nearest_integer = exact_limit.round();
+        let allowed_ticks = (if (exact_limit - nearest_integer).abs() <= exact_limit.abs() * 1.0e-6
+        {
+            nearest_integer
+        } else {
+            exact_limit.floor()
+        }) as u64;
+        if next_ticks > allowed_ticks {
+            let field_x = self.settings.field_length * 0.5;
+            let field_y = self.settings.field_width * 0.5;
+            let goal_direction = -self.attacking_sign(owner.side);
+            let corner_y = if keeper_position.y >= 0.0 {
+                field_y
+            } else {
+                -field_y
+            };
+            self.start_dead_ball_restart(
+                RestartKind::Corner,
+                owner.side.opponent(),
+                Vec3::new(goal_direction * field_x, corner_y, self.ball.radius),
+                input,
+            );
+            return true;
+        }
+        self.goalkeeper_hand_control_ticks = Some(next_ticks);
+        false
+    }
+
     fn set_possession(&mut self, owner: Possession, input: Input) {
+        self.goalkeeper_hand_control_ticks = None;
         if owner.player_id == 0
             && (self.pending_pass.is_some_and(|pass| {
                 pass.side == owner.side

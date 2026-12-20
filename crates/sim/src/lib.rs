@@ -376,6 +376,8 @@ pub struct Match {
     restart_taker_since_step: Option<u64>,
     /// Throw-in taker whose restart still forbids a goalkeeper hand claim.
     throw_in_handling_restriction: Option<Possession>,
+    /// Fixed steps of explicit goalkeeper hand control inside the penalty area.
+    goalkeeper_hand_control_ticks: Option<u64>,
     /// Indirect-free-kick taker whose restart still forbids a direct goal.
     indirect_free_kick_goal_restriction: Option<Possession>,
     /// Direct-free-kick taker whose own goal cannot count without another touch.
@@ -485,6 +487,7 @@ impl Match {
             restart_taker: None,
             restart_taker_since_step: None,
             throw_in_handling_restriction: None,
+            goalkeeper_hand_control_ticks: None,
             indirect_free_kick_goal_restriction: None,
             direct_free_kick_own_goal_restriction: None,
             corner_own_goal_restriction: None,
@@ -658,6 +661,7 @@ impl Match {
             self.record_stoppage_pause(RESTART_PAUSE_TICKS);
         }
         self.possession = None;
+        self.goalkeeper_hand_control_ticks = None;
         self.restart_taker = None;
         self.restart_taker_since_step = None;
         self.throw_in_handling_restriction = None;
@@ -845,6 +849,7 @@ impl Match {
         self.ball.velocity = Vec3::ZERO;
         self.ball.spin = Vec3::ZERO;
         self.possession = None;
+        self.goalkeeper_hand_control_ticks = None;
         self.last_touch = None;
         self.pending_pass = None;
         self.offside_candidates = [0; 2];
@@ -901,6 +906,9 @@ impl Match {
             }
         }
         self.steps = self.steps.saturating_add(1);
+        if self.advance_goalkeeper_hand_control(input) {
+            return Ok(());
+        }
         for net in &mut self.nets {
             net.step(dt);
         }
@@ -1202,6 +1210,12 @@ impl Match {
             add(&mut h, 1);
             add(&mut h, possession.side.index() as u64);
             add(&mut h, possession.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(ticks) = self.goalkeeper_hand_control_ticks {
+            add(&mut h, 1);
+            add(&mut h, ticks);
         } else {
             add(&mut h, 0);
         }
