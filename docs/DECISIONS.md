@@ -206,13 +206,19 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Start a deterministic fixed-step timer only when an active goalkeeper claims the ball through the explicit low- or high-ball catch path inside that goalkeeper's own penalty area. Ordinary foot possession does not start it. Allow exactly eight seconds; if `8.0 / fixed_dt` is effectively integral, tolerate floating-point division error when computing the last allowed step. At 120 Hz the offence occurs on the 961st step after the timer begins, not at exactly eight seconds.
 - If control continues beyond the limit, award a corner to the opposition at the nearest corner to the goalkeeper's lateral position, using the current defended end so halftime switching is respected. Include the timer in `state_hash`; clear it on release, dead-ball/goal transitions, loss of active goalkeeper control, leaving the penalty area, or non-live phases.
-- This implements the bounded duration and restart outcomes in [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct) and uses the nearest-corner placement in [Law 17](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-17---the-corner-kick). It does not show the required visible countdown during the final five seconds, adjudicate goalkeeper handling outside the penalty area, or provide catch animation/hand IK; those remain open M5 work.
+- This implements the bounded duration and restart outcomes in [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct) and uses the nearest-corner placement in [Law 17](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-17---the-corner-kick). The later HUD slice adds a numeric final-five-second cue; the referee's raised-hand signal, outside-area handling adjudication and catch/hand animation remain separate work.
 
 ### M5 goalkeeper handling outside the penalty area
 
 - Adjudicate only represented low/high goalkeeper catch claims and an already active explicit hand-control timer. If the modeled catch is outside the keeper's own penalty area, or controlled handling leaves that area, award the opponents a direct free kick at the clamped ball/contact position.
 - Keep ordinary foot possession distinct from explicit hand-control candidacy; when a catch and foot-control candidate tie in distance, prefer foot possession. Regressions cover both defending sides/end directions, modeled catch routes, area-boundary exits, restart award/position and normal foot control.
-- This is limited to contacts represented by the current pickup paths. It is not general hand-contact detection or complete Law 12; the visible final-five-second countdown and catch/hand animation remain separate work.
+- This is limited to contacts represented by the current pickup paths. It is not general hand-contact detection or complete Law 12; the numeric final-five-second HUD countdown is recorded below, while the referee signal and catch/hand animation remain separate work.
+
+### M5 goalkeeper hand-control countdown HUD
+
+- Reuse the existing fixed-step timer rather than creating additional match state. Show a numeric countdown only when `0 < 8 seconds - elapsed <= 5 seconds`; round positive remaining time up to the next integer and hide the display outside that window. This makes the count available through the same deterministic timer and leaves `state_hash` unchanged.
+- Render the static label `KEEPER HAND CONTROL: N` in a top-centred HUD panel using predeclared strings, avoiding per-frame text allocation. This is a numeric visual cue, not the referee's Law 12 raised-hand signal, and does not add a referee model, keeper catch animation or hand IK.
+- Regressions cover the hidden and displayed timing boundaries, values 5 through 1, the 2.99/3.01-second transition around entry to the window, and invalid HUD values. Source: [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct).
 
 ### M5 direct throw-in goal handling
 
