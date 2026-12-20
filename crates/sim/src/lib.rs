@@ -22,6 +22,7 @@ pub const PLAYERS_PER_TEAM: usize = 11;
 /// Default number of seconds per regulation half.
 pub const DEFAULT_HALF_SECONDS: f32 = 45.0 * 60.0;
 const RESTART_PAUSE_TICKS: u16 = 60;
+const THROW_IN_DELAY_SECONDS: f32 = 5.0;
 const MAX_STOPPAGE_FRACTION: f32 = 0.10;
 
 /// Side designation for a team or player.
@@ -85,7 +86,7 @@ pub enum RestartKind {
     Penalty,
 }
 
-/// Current restart award and the remaining deterministic dead-ball countdown.
+/// Current restart award and remaining deterministic restart countdown state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RestartState {
     /// Restart type.
@@ -94,7 +95,7 @@ pub struct RestartState {
     pub awarded_to: Side,
     /// Ball placement for the restart, in simulation coordinates.
     pub position: Vec3,
-    /// Fixed simulation steps remaining before live play resumes.
+    /// Fixed steps remaining in setup or in a pending throw-in delay countdown.
     pub ticks_remaining: u16,
 }
 
@@ -1010,6 +1011,10 @@ impl Match {
                     self.kickoff_taker = self.possession;
                 }
                 if restart.kind != RestartKind::KickOff {
+                    if restart.kind == RestartKind::ThrowIn {
+                        let delay_ticks = (THROW_IN_DELAY_SECONDS / self.settings.fixed_dt).ceil();
+                        restart.ticks_remaining = delay_ticks.clamp(1.0, u16::MAX as f32) as u16;
+                    }
                     self.pending_restart = Some(restart);
                 }
             }
@@ -1020,6 +1025,23 @@ impl Match {
             self.switch_latched = input.switch_player;
             if restart.awarded_to != Side::Home || restart_release_edge {
                 self.release_pending_restart(restart, input);
+            }
+            if restart.kind == RestartKind::ThrowIn {
+                let timed_out = self.pending_restart.as_mut().is_some_and(|pending| {
+                    pending.ticks_remaining = pending.ticks_remaining.saturating_sub(1);
+                    pending.ticks_remaining == 0
+                });
+                if self.pending_restart.is_some() {
+                    self.record_stoppage_pause(1);
+                }
+                if timed_out {
+                    self.start_dead_ball_restart(
+                        RestartKind::ThrowIn,
+                        restart.awarded_to.opponent(),
+                        restart.position,
+                        input,
+                    );
+                }
             }
             return Ok(());
         }

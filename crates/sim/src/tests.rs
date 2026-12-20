@@ -4068,6 +4068,96 @@ fn restart_release_requires_a_fresh_input_edge_after_the_countdown() {
 }
 
 #[test]
+fn delayed_home_throw_in_changes_sides_after_five_seconds() {
+    let mut game = live_match(136, quick()).expect("valid settings");
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(4.0, field_y, game.ball.radius);
+    game.start_dead_ball_restart(RestartKind::ThrowIn, Side::Home, position, Input::default());
+    for _ in 0..RESTART_PAUSE_TICKS {
+        game.step(Input::default())
+            .expect("complete Home throw-in setup");
+    }
+    let delay_ticks = (5.0 / game.settings.fixed_dt).ceil() as u16;
+    let pending = game.pending_restart.expect("ready Home throw-in");
+    assert_eq!(pending.ticks_remaining, delay_ticks);
+    let mut twin = game.clone();
+    let mut different_deadline = game.clone();
+    different_deadline
+        .pending_restart
+        .as_mut()
+        .expect("pending throw-in")
+        .ticks_remaining -= 1;
+    assert_ne!(game.state_hash(), different_deadline.state_hash());
+    let paused_clock = game.half_time;
+
+    for _ in 0..delay_ticks - 1 {
+        game.step(Input::default())
+            .expect("wait within the throw-in delay window");
+        twin.step(Input::default())
+            .expect("repeat deterministic throw-in delay");
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert!(game.restart_release_pending());
+        assert_eq!(game.stats.throw_ins, 1);
+        assert_eq!(game.half_time, paused_clock);
+    }
+    assert_eq!(
+        game.pending_restart
+            .expect("one tick remains before the deadline")
+            .ticks_remaining,
+        1
+    );
+
+    game.step(Input::default())
+        .expect("expire the five-second throw-in delay");
+    twin.step(Input::default())
+        .expect("repeat deterministic throw-in turnover");
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(game.pending_restart.is_none());
+    let retake = game.restart.expect("opponents receive a new throw-in");
+    assert_eq!(retake.kind, RestartKind::ThrowIn);
+    assert_eq!(retake.awarded_to, Side::Away);
+    assert_eq!(retake.position, position);
+    assert_eq!(retake.ticks_remaining, RESTART_PAUSE_TICKS);
+    assert_eq!(game.stats.throw_ins, 2);
+    assert_eq!(game.possession, None);
+    assert_eq!(game.half_time, paused_clock);
+}
+
+#[test]
+fn home_throw_in_release_on_deadline_step_precedes_timeout() {
+    let mut game = live_match(137, quick()).expect("valid settings");
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(4.0, field_y, game.ball.radius);
+    let taker = Possession {
+        side: Side::Home,
+        player_id: game.home[game.controlled_player].id,
+    };
+    game.home[taker.player_id].position = Vec3::new(position.x - 0.58, position.y, 0.0);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::ThrowIn,
+        awarded_to: Side::Home,
+        position,
+        ticks_remaining: 1,
+    });
+    game.possession = Some(taker);
+    game.last_touch = Some(taker);
+    game.restart_release_latched = false;
+
+    game.step(Input {
+        restart_release: true,
+        ..Input::default()
+    })
+    .expect("release at the last countdown step");
+
+    assert!(game.pending_restart.is_none());
+    assert!(game.restart.is_none());
+    assert_eq!(game.restart_taker, Some(taker));
+    assert_eq!(game.throw_in_handling_restriction, Some(taker));
+    assert!(game.ball.velocity.length() > 0.0);
+    assert_eq!(game.stats.throw_ins, 0);
+}
+
+#[test]
 fn throw_in_foot_fault_awards_opponent_a_throw_in_from_the_same_spot() {
     let cases = [
         (Side::Home, 1.0_f32),
