@@ -932,6 +932,130 @@ fn indirect_free_kick_can_score_after_another_player_records_a_live_touch() {
 }
 
 #[test]
+fn direct_free_kick_into_takers_own_goal_awards_corner() {
+    for (side_index, side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1240 + (side_index * 2 + end_index) as u64;
+            let (mut game, taker) = released_direct_free_kick_by_side(seed, side, switched_ends);
+            let goal_direction = -game.attacking_sign(side);
+            let field_x = game.settings.field_length * 0.5;
+            for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+                player.position = Vec3::new(0.0, 25.0, 0.0);
+                player.velocity = Vec3::ZERO;
+            }
+            game.ball.position = Vec3::new(goal_direction * (field_x - 0.1), 1.2, 1.0);
+            game.ball.velocity = Vec3::new(goal_direction * 35.0, 0.0, 0.0);
+            assert_eq!(game.direct_free_kick_own_goal_restriction, Some(taker));
+            let mut without_restriction = game.clone();
+            without_restriction.direct_free_kick_own_goal_restriction = None;
+            assert_ne!(game.state_hash(), without_restriction.state_hash());
+            let mut twin = game.clone();
+
+            game.step(Input::default())
+                .expect("direct free kick crossing into taker's own goal");
+            twin.step(Input::default())
+                .expect("repeat direct free kick own-goal crossing");
+
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.stats.goals, 0);
+            let restart = game.restart.expect("own-goal entry awards a corner");
+            assert_eq!(restart.kind, RestartKind::Corner);
+            assert_eq!(restart.awarded_to, side.opponent());
+            assert_eq!(game.direct_free_kick_own_goal_restriction, None);
+            assert_eq!(game.stats.corners, 1);
+        }
+    }
+}
+
+#[test]
+fn direct_free_kick_can_score_directly_in_the_opponents_goal() {
+    for (side_index, side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1250 + (side_index * 2 + end_index) as u64;
+            let (mut game, _) = released_direct_free_kick_by_side(seed, side, switched_ends);
+            let goal_direction = game.attacking_sign(side);
+            let field_x = game.settings.field_length * 0.5;
+            for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+                player.position = Vec3::new(0.0, 25.0, 0.0);
+                player.velocity = Vec3::ZERO;
+            }
+            game.ball.position = Vec3::new(goal_direction * (field_x - 0.1), 1.2, 1.0);
+            game.ball.velocity = Vec3::new(goal_direction * 35.0, 0.0, 0.0);
+
+            game.step(Input::default())
+                .expect("direct free kick crossing into opponents' goal");
+
+            assert_eq!(game.stats.goals, 1);
+            assert_eq!(
+                game.stats.home_goals,
+                if side == Side::Home { 1 } else { 0 }
+            );
+            assert_eq!(
+                game.stats.away_goals,
+                if side == Side::Away { 1 } else { 0 }
+            );
+            assert_eq!(game.goal_pause, 60);
+            assert_eq!(game.pending_kickoff, Some(side.opponent()));
+            assert!(game.restart.is_none());
+        }
+    }
+}
+
+#[test]
+fn direct_free_kick_own_goal_is_allowed_after_another_player_touches() {
+    for (side_index, side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (touch_side_index, touch_side) in [side, side.opponent()].into_iter().enumerate() {
+            let seed = 1260 + (side_index * 2 + touch_side_index) as u64;
+            let (mut game, taker) = released_direct_free_kick_by_side(seed, side, false);
+            let team = if touch_side == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            let player_id = team
+                .iter()
+                .find(|player| {
+                    !player.sent_off && (touch_side != side || player.id != taker.player_id)
+                })
+                .expect("eligible intermediate toucher")
+                .id;
+            let intermediate = Possession {
+                side: touch_side,
+                player_id,
+            };
+            assert!(!game.record_live_ball_touch(intermediate, Input::default()));
+            assert_eq!(game.direct_free_kick_own_goal_restriction, None);
+            assert_eq!(game.last_touch, Some(intermediate));
+
+            for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+                player.position = Vec3::new(0.0, 25.0, 0.0);
+                player.velocity = Vec3::ZERO;
+            }
+            let goal_direction = -game.attacking_sign(side);
+            let field_x = game.settings.field_length * 0.5;
+            game.ball.position = Vec3::new(goal_direction * (field_x - 0.1), 1.2, 1.0);
+            game.ball.velocity = Vec3::new(goal_direction * 35.0, 0.0, 0.0);
+
+            game.step(Input::default())
+                .expect("own goal after another player records a live touch");
+
+            assert_eq!(game.stats.goals, 1);
+            assert_eq!(
+                game.stats.home_goals,
+                if side == Side::Away { 1 } else { 0 }
+            );
+            assert_eq!(
+                game.stats.away_goals,
+                if side == Side::Home { 1 } else { 0 }
+            );
+            assert_eq!(game.goal_pause, 60);
+            assert_eq!(game.pending_kickoff, Some(side));
+            assert!(game.restart.is_none());
+        }
+    }
+}
+
+#[test]
 fn fast_goal_and_rear_net_crossing_absorbs_symmetrically_and_scores_once() {
     let mut outcomes = Vec::new();
     for (seed, direction, net_index) in [(114, 1.0_f32, 0), (115, -1.0_f32, 1)] {
@@ -3840,6 +3964,41 @@ fn released_indirect_free_kick_by_side(
     .expect("release indirect free kick");
     assert_eq!(game.restart_taker, Some(taker));
     assert_eq!(game.indirect_free_kick_goal_restriction, Some(taker));
+    game.steps = game.steps.saturating_add(1);
+    (game, taker)
+}
+
+fn released_direct_free_kick_by_side(
+    seed: u64,
+    side: Side,
+    switched_ends: bool,
+) -> (Match, Possession) {
+    let mut game = live_match(seed, quick()).expect("valid settings");
+    game.switched_ends = switched_ends;
+    let player_id = if side == Side::Home {
+        game.home[game.controlled_player].id
+    } else {
+        6
+    };
+    let taker = Possession { side, player_id };
+    let position = Vec3::new(0.0, 0.0, game.ball.radius);
+    let restart = RestartState {
+        kind: RestartKind::DirectFreeKick,
+        awarded_to: side,
+        position,
+        ticks_remaining: 0,
+    };
+    game.pending_restart = Some(restart);
+    game.possession = Some(taker);
+    game.last_touch = Some(taker);
+    game.restart_release_latched = false;
+    game.step(Input {
+        restart_release: true,
+        ..Input::default()
+    })
+    .expect("release direct free kick");
+    assert_eq!(game.restart_taker, Some(taker));
+    assert_eq!(game.direct_free_kick_own_goal_restriction, Some(taker));
     game.steps = game.steps.saturating_add(1);
     (game, taker)
 }

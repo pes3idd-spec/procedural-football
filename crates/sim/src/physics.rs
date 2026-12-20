@@ -277,6 +277,12 @@ impl Match {
         } else {
             Side::Away
         };
+        if self
+            .direct_free_kick_own_goal_restriction
+            .is_some_and(|taker| taker.side != scoring_side)
+        {
+            return;
+        }
         match scoring_side {
             Side::Home => self.stats.home_goals = self.stats.home_goals.saturating_add(1),
             Side::Away => self.stats.away_goals = self.stats.away_goals.saturating_add(1),

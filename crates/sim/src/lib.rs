@@ -378,6 +378,8 @@ pub struct Match {
     throw_in_handling_restriction: Option<Possession>,
     /// Indirect-free-kick taker whose restart still forbids a direct goal.
     indirect_free_kick_goal_restriction: Option<Possession>,
+    /// Direct-free-kick taker whose own goal cannot count without another touch.
+    direct_free_kick_own_goal_restriction: Option<Possession>,
     kickoff_taker: Option<Possession>,
     pending_advantage: Option<PendingAdvantage>,
     pending_restart: Option<RestartState>,
@@ -478,6 +480,7 @@ impl Match {
             restart_taker_since_step: None,
             throw_in_handling_restriction: None,
             indirect_free_kick_goal_restriction: None,
+            direct_free_kick_own_goal_restriction: None,
             kickoff_taker: None,
             pending_advantage: None,
             pending_restart: None,
@@ -650,6 +653,7 @@ impl Match {
         self.restart_taker_since_step = None;
         self.throw_in_handling_restriction = None;
         self.indirect_free_kick_goal_restriction = None;
+        self.direct_free_kick_own_goal_restriction = None;
         self.kickoff_taker = None;
         self.pending_advantage = None;
         self.pending_pass = None;
@@ -746,6 +750,7 @@ impl Match {
         self.restart_taker_since_step = None;
         self.throw_in_handling_restriction = None;
         self.indirect_free_kick_goal_restriction = None;
+        self.direct_free_kick_own_goal_restriction = None;
         self.kickoff_taker = None;
         self.pending_advantage = None;
         self.pending_kickoff = None;
@@ -1085,6 +1090,13 @@ impl Match {
             add(&mut h, 0);
         }
         if let Some(taker) = self.indirect_free_kick_goal_restriction {
+            add(&mut h, 1);
+            add(&mut h, taker.side.index() as u64);
+            add(&mut h, taker.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(taker) = self.direct_free_kick_own_goal_restriction {
             add(&mut h, 1);
             add(&mut h, taker.side.index() as u64);
             add(&mut h, taker.player_id as u64);
