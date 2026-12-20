@@ -166,8 +166,10 @@ pub struct Player {
     pub pace: u8,
     /// Remaining stamina, normalized to the inclusive range from 0 to 1.
     pub stamina: f32,
-    /// Number of cautions received under the bounded missed-slide-tackle rule.
+    /// Number of cautions received under the bounded simulation rules.
     pub yellow_cards: u8,
+    /// Recorded fouls since this player's last caution, for a limited persistence heuristic.
+    pub fouls_since_last_caution: u8,
     /// Whether this player has been sent off after a second caution.
     pub sent_off: bool,
     /// Whether this player is controlled by the user.
@@ -472,6 +474,7 @@ impl Match {
                     pace: ((id * 13 + side.index() * 7) % 101) as u8,
                     stamina: 1.0,
                     yellow_cards: 0,
+                    fouls_since_last_caution: 0,
                     sent_off: false,
                     human_controlled: side == Side::Home && id == 9,
                 });
@@ -1304,6 +1307,7 @@ impl Match {
             add(&mut h, p.pace as u64);
             float(&mut h, p.stamina);
             add(&mut h, p.yellow_cards as u64);
+            add(&mut h, p.fouls_since_last_caution as u64);
             add(&mut h, u64::from(p.sent_off));
         }
         for x in [

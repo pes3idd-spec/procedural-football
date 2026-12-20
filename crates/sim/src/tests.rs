@@ -5738,6 +5738,41 @@ fn stage_away_ai_tackle(
     carrier
 }
 
+fn stage_missed_standing_foul_by(game: &mut Match, fouler_side: Side, fouler_id: usize) {
+    let ball_radius = game.ball.radius;
+    if fouler_side == Side::Away {
+        stage_away_ai_tackle(game, Vec3::ZERO, Vec3::new(0.55, 0.0, ball_radius));
+        game.away[fouler_id].position = Vec3::new(-0.9, 0.0, 0.0);
+        return;
+    }
+
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.restart = None;
+    game.pending_restart = None;
+    game.pending_advantage = None;
+    game.goal_pause = 0;
+    game.controlled_player = fouler_id;
+    game.possession = Some(carrier);
+    game.last_touch = Some(carrier);
+    game.away[9].position = Vec3::ZERO;
+    game.away[9].velocity = Vec3::ZERO;
+    game.home[fouler_id].position = Vec3::new(-0.9, 0.0, 0.0);
+    game.home[fouler_id].velocity = Vec3::ZERO;
+    game.ball.position = Vec3::new(0.55, 0.0, ball_radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+}
+
+fn resolve_missed_standing_foul_by(game: &mut Match, fouler_side: Side) -> bool {
+    match fouler_side {
+        Side::Home => game.resolve_tackle(true, false, Input::default()),
+        Side::Away => game.resolve_away_ai_tackle(Input::default()),
+    }
+}
+
 #[test]
 fn away_ai_standing_tackle_wins_cleanly_and_breaks_distance_ties_by_id() {
     let mut game = live_match(2120, quick()).expect("valid settings");
@@ -6037,6 +6072,87 @@ fn away_ai_second_slide_caution_sends_player_off() {
         game.restart.expect("direct-free-kick restart").kind,
         RestartKind::DirectFreeKick
     );
+}
+
+#[test]
+fn persistent_foul_caution_is_per_player_and_works_for_both_sides() {
+    for (seed, fouler_side, fouler_id, other_id) in
+        [(2130, Side::Home, 9, 8), (2131, Side::Away, 4, 5)]
+    {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        for (index, (player_id, expected_count, expected_yellows)) in [
+            (fouler_id, 1, 0),
+            (other_id, 1, 0),
+            (fouler_id, 2, 0),
+            (fouler_id, 0, 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            stage_missed_standing_foul_by(&mut game, fouler_side, player_id);
+            if index == 0 {
+                let mut hash_variant = game.clone();
+                let team = if fouler_side == Side::Home {
+                    &mut hash_variant.home
+                } else {
+                    &mut hash_variant.away
+                };
+                team[player_id].fouls_since_last_caution = 1;
+                assert_ne!(game.state_hash(), hash_variant.state_hash());
+            }
+            let mut twin = game.clone();
+
+            assert!(resolve_missed_standing_foul_by(&mut game, fouler_side));
+            assert!(resolve_missed_standing_foul_by(&mut twin, fouler_side));
+            assert_eq!(game.state_hash(), twin.state_hash());
+            let team = if fouler_side == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            assert_eq!(
+                team[fouler_id].fouls_since_last_caution, expected_count,
+                "unexpected count after foul {index} for {fouler_side:?}"
+            );
+            assert_eq!(
+                team[player_id].yellow_cards, expected_yellows,
+                "unexpected caution after foul {index} for {fouler_side:?}"
+            );
+            assert_eq!(
+                team[other_id].fouls_since_last_caution,
+                u8::from(index >= 1),
+                "fouls from separate players must not combine"
+            );
+        }
+    }
+}
+
+#[test]
+fn persistent_foul_caution_can_be_a_second_yellow_after_a_prior_slide_caution() {
+    let mut game = live_match(2132, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(0.55, 0.0, ball_radius));
+    game.away[4].position = Vec3::new(-1.35, 0.0, 0.0);
+
+    assert!(game.resolve_away_ai_tackle(Input::default()));
+    assert_eq!(game.away[4].yellow_cards, 1);
+    assert_eq!(game.away[4].fouls_since_last_caution, 0);
+
+    for count in 1..=3 {
+        stage_missed_standing_foul_by(&mut game, Side::Away, 4);
+        assert!(game.resolve_away_ai_tackle(Input::default()));
+        if count < 3 {
+            assert_eq!(game.away[4].yellow_cards, 1);
+            assert!(!game.away[4].sent_off);
+            assert_eq!(game.away[4].fouls_since_last_caution, count);
+        } else {
+            assert_eq!(game.away[4].yellow_cards, 2);
+            assert!(game.away[4].sent_off);
+            assert_eq!(game.away[4].fouls_since_last_caution, 0);
+            assert_eq!(game.stats.away_yellow_cards, 2);
+            assert_eq!(game.stats.away_red_cards, 1);
+        }
+    }
 }
 
 #[test]

@@ -9,6 +9,7 @@ const SLIDE_BALL_REACH: f32 = 0.9;
 pub(super) const PENALTY_AREA_DEPTH: f32 = 16.5;
 pub(super) const PENALTY_AREA_HALF_WIDTH: f32 = 20.15;
 const ADVANTAGE_DURATION_TICKS: u16 = 120;
+const PERSISTENT_FOUL_CAUTION_THRESHOLD: u8 = 3;
 const DOGSO_MAX_GOAL_DISTANCE: f32 = 22.0;
 const DOGSO_MIN_GOALWARD_SPEED: f32 = 0.25;
 const DOGSO_MAX_OFFENDER_ADVANCE: f32 = 0.5;
@@ -314,7 +315,22 @@ impl Match {
             self.ensure_controlled_home_player_active();
             return;
         }
-        if !bookable_slide {
+        let persistent_foul = {
+            let team = if fouler.side == Side::Home {
+                &mut self.home
+            } else {
+                &mut self.away
+            };
+            let Some(player) = team.iter_mut().find(|player| player.id == fouler.player_id) else {
+                return;
+            };
+            if player.sent_off {
+                return;
+            }
+            player.fouls_since_last_caution = player.fouls_since_last_caution.saturating_add(1);
+            player.fouls_since_last_caution >= PERSISTENT_FOUL_CAUTION_THRESHOLD
+        };
+        if !bookable_slide && !persistent_foul {
             return;
         }
         let dismissed_now = {
@@ -329,6 +345,7 @@ impl Match {
             if player.sent_off || player.yellow_cards >= 2 {
                 return;
             }
+            player.fouls_since_last_caution = 0;
             player.yellow_cards += 1;
             let dismissed_now = player.yellow_cards == 2;
             if dismissed_now {
