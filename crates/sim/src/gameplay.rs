@@ -23,6 +23,7 @@ const AI_CLEAR_LIFT: f32 = 4.0;
 const AI_OFF_BALL_RUN_GOAL_RANGE: f32 = 32.0;
 const AI_OFF_BALL_RUN_LEAD: f32 = 5.0;
 const AI_OFF_BALL_RUN_CLEARANCE: f32 = 0.5;
+const AI_OFF_BALL_SECONDARY_MIN_SEPARATION: f32 = 2.0;
 
 /// Event-timed pass, shot, or emergency clearance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +208,26 @@ impl Match {
         let away_off_ball_runner = possession
             .filter(|owner| owner.side == Side::Away && owner.player_id != 0)
             .and_then(|owner| ai_off_ball_runner(&self.away, owner.player_id, away_attack_sign));
+        let home_off_ball_secondary_runner = possession
+            .filter(|owner| owner.side == Side::Home && owner.player_id != 0)
+            .and_then(|owner| {
+                ai_off_ball_secondary_runner(
+                    &self.home,
+                    owner.player_id,
+                    home_off_ball_runner?,
+                    home_attack_sign,
+                )
+            });
+        let away_off_ball_secondary_runner = possession
+            .filter(|owner| owner.side == Side::Away && owner.player_id != 0)
+            .and_then(|owner| {
+                ai_off_ball_secondary_runner(
+                    &self.away,
+                    owner.player_id,
+                    away_off_ball_runner?,
+                    away_attack_sign,
+                )
+            });
         for (team_side, team, attack_sign) in [
             (Side::Home, &mut self.home, home_attack_sign),
             (Side::Away, &mut self.away, away_attack_sign),
@@ -251,6 +272,11 @@ impl Match {
                         } else {
                             away_off_ball_runner
                         };
+                        let secondary_runner = if team_side == Side::Home {
+                            home_off_ball_secondary_runner
+                        } else {
+                            away_off_ball_secondary_runner
+                        };
                         let offside_line = if team_side == Side::Home {
                             home_offside_line
                         } else {
@@ -258,7 +284,10 @@ impl Match {
                         };
                         let support_target =
                             ai_target(player, ball_pos, length, attack_sign, pursues_ball);
-                        if !pursues_ball && off_ball_runner == Some(player.id) {
+                        if !pursues_ball
+                            && (off_ball_runner == Some(player.id)
+                                || secondary_runner == Some(player.id))
+                        {
                             ai_off_ball_run_target(
                                 player,
                                 ball_pos,
@@ -728,6 +757,42 @@ pub(super) fn ai_off_ball_runner(
         .max_by(|left, right| {
             (left.home_position.x * attack_sign)
                 .total_cmp(&(right.home_position.x * attack_sign))
+                .then_with(|| right.id.cmp(&left.id))
+        })
+        .map(|player| player.id)
+}
+
+pub(super) fn ai_off_ball_secondary_runner(
+    team: &[Player],
+    carrier_id: usize,
+    primary_id: usize,
+    attack_sign: f32,
+) -> Option<usize> {
+    if primary_id == carrier_id {
+        return None;
+    }
+    let primary_y = team
+        .iter()
+        .find(|player| player.id == primary_id && player.id >= 8 && !player.sent_off)?
+        .home_position
+        .y;
+    team.iter()
+        .filter(|player| {
+            player.id >= 8
+                && player.id != carrier_id
+                && player.id != primary_id
+                && !player.sent_off
+                && (player.home_position.y - primary_y).abs()
+                    >= AI_OFF_BALL_SECONDARY_MIN_SEPARATION
+        })
+        .max_by(|left, right| {
+            (left.home_position.y - primary_y)
+                .abs()
+                .total_cmp(&(right.home_position.y - primary_y).abs())
+                .then_with(|| {
+                    (left.home_position.x * attack_sign)
+                        .total_cmp(&(right.home_position.x * attack_sign))
+                })
                 .then_with(|| right.id.cmp(&left.id))
         })
         .map(|player| player.id)

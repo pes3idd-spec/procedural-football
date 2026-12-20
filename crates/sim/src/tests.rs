@@ -3107,6 +3107,45 @@ fn ai_off_ball_runner_selects_most_advanced_active_forward() {
 }
 
 #[test]
+fn ai_off_ball_secondary_runner_picks_widest_active_complement() {
+    let mut game = live_match(143, quick()).expect("valid settings");
+    let team = &mut game.away;
+    team[8].home_position.y = 3.0;
+    team[9].home_position.y = 0.0;
+    team[10].home_position.y = -4.0;
+
+    for attack_sign in [1.0, -1.0] {
+        assert_eq!(
+            gameplay::ai_off_ball_secondary_runner(team, team[3].id, team[9].id, attack_sign),
+            Some(team[10].id)
+        );
+        assert_eq!(
+            gameplay::ai_off_ball_secondary_runner(team, team[10].id, team[9].id, attack_sign),
+            Some(team[8].id),
+            "the ball carrier cannot be selected as the secondary runner"
+        );
+        team[10].sent_off = true;
+        assert_eq!(
+            gameplay::ai_off_ball_secondary_runner(team, team[3].id, team[9].id, attack_sign),
+            Some(team[8].id)
+        );
+        team[8].home_position.y = 1.5;
+        assert!(
+            gameplay::ai_off_ball_secondary_runner(team, team[3].id, team[9].id, attack_sign)
+                .is_none()
+        );
+        team[8].home_position.y = 3.0;
+        team[10].sent_off = false;
+        team[9].sent_off = true;
+        assert!(
+            gameplay::ai_off_ball_secondary_runner(team, team[3].id, team[9].id, attack_sign)
+                .is_none()
+        );
+        team[9].sent_off = false;
+    }
+}
+
+#[test]
 fn ai_off_ball_run_target_is_forward_but_stays_onside_and_within_field() {
     let game = live_match(140, quick()).expect("valid settings");
     for attack_sign in [1.0, -1.0] {
@@ -3153,7 +3192,7 @@ fn ai_off_ball_run_target_is_forward_but_stays_onside_and_within_field() {
 }
 
 #[test]
-fn ai_moves_one_support_forward_ahead_of_ball_without_crossing_offside_line() {
+fn ai_moves_two_support_forwards_ahead_of_ball_without_crossing_offside_line() {
     for (seed, side) in [(141, Side::Away), (142, Side::Home)] {
         let mut game = live_match(seed, quick()).expect("valid settings");
         let attack_sign = game.attacking_sign(side);
@@ -3175,6 +3214,9 @@ fn ai_moves_one_support_forward_ahead_of_ball_without_crossing_offside_line() {
         attackers[8].home_position.x = attack_sign * 6.0;
         attackers[9].home_position.x = attack_sign * 8.0;
         attackers[10].home_position.x = attack_sign * 7.0;
+        attackers[8].home_position.y = -6.0;
+        attackers[9].home_position.y = 0.0;
+        attackers[10].home_position.y = 6.0;
         attackers[9].position = Vec3::new(attack_sign * 8.0, 0.0, 0.0);
 
         for player in defenders.iter_mut() {
@@ -3194,6 +3236,15 @@ fn ai_moves_one_support_forward_ahead_of_ball_without_crossing_offside_line() {
         assert!(runner.velocity.x * attack_sign > 0.0);
         assert!(runner.position.x * attack_sign > 8.0);
         assert!(runner.position.x * attack_sign <= 30.0);
+
+        let secondary = if side == Side::Home {
+            &game.home[10]
+        } else {
+            &game.away[10]
+        };
+        assert!(secondary.velocity.x * attack_sign > 0.0);
+        assert!(secondary.position.x * attack_sign > 5.0);
+        assert!(secondary.position.x * attack_sign <= 30.0);
     }
 }
 
