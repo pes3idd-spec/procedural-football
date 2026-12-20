@@ -3897,6 +3897,87 @@ fn goalkeeper_body_blocks_fast_goalward_shots_and_hashes_saves_for_both_ends() {
 }
 
 #[test]
+fn goalkeeper_lateral_reach_blocks_near_side_shots_for_both_ends() {
+    for (seed, keeper_side) in [(134, Side::Home), (135, Side::Away)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -game.attacking_sign(keeper_side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let keeper_position = Vec3::new(goal_line_x - goal_direction, 0.0, 0.0);
+        match keeper_side {
+            Side::Home => {
+                game.home[0].position = keeper_position;
+                game.home[0].velocity = Vec3::ZERO;
+            }
+            Side::Away => {
+                game.away[0].position = keeper_position;
+                game.away[0].velocity = Vec3::ZERO;
+            }
+        }
+        game.ball.position =
+            keeper_position - Vec3::X * goal_direction * 0.35 + Vec3::Y * 0.85 + Vec3::Z * 1.20;
+        game.ball.velocity = Vec3::X * goal_direction * 24.0;
+        game.ball.spin = Vec3::ZERO;
+        game.possession = None;
+        game.pending_pass = None;
+        game.last_touch = None;
+        let previous_position = game.ball.position;
+
+        let _boundary_exit =
+            game.update_ball(game.settings.fixed_dt, previous_position, Input::default());
+
+        assert_eq!(
+            game.last_touch,
+            Some(Possession {
+                side: keeper_side,
+                player_id: 0
+            })
+        );
+        assert!(game.ball.velocity.dot(Vec3::X * goal_direction) < 0.0);
+        match keeper_side {
+            Side::Home => assert_eq!(game.stats.home_saves, 1),
+            Side::Away => assert_eq!(game.stats.away_saves, 1),
+        }
+    }
+}
+
+#[test]
+fn goalkeeper_lateral_reach_does_not_block_shots_beyond_its_envelope() {
+    for (seed, keeper_side) in [(136, Side::Home), (137, Side::Away)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -game.attacking_sign(keeper_side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let keeper_position = Vec3::new(goal_line_x - goal_direction, 0.0, 0.0);
+        match keeper_side {
+            Side::Home => {
+                game.home[0].position = keeper_position;
+                game.home[0].velocity = Vec3::ZERO;
+            }
+            Side::Away => {
+                game.away[0].position = keeper_position;
+                game.away[0].velocity = Vec3::ZERO;
+            }
+        }
+        game.ball.position =
+            keeper_position - Vec3::X * goal_direction * 0.35 + Vec3::Y * 1.05 + Vec3::Z * 1.20;
+        game.ball.velocity = Vec3::X * goal_direction * 24.0;
+        game.ball.spin = Vec3::ZERO;
+        game.possession = None;
+        game.pending_pass = None;
+        game.last_touch = None;
+        let previous_position = game.ball.position;
+
+        let _boundary_exit =
+            game.update_ball(game.settings.fixed_dt, previous_position, Input::default());
+
+        assert_eq!(game.last_touch, None);
+        match keeper_side {
+            Side::Home => assert_eq!(game.stats.home_saves, 0),
+            Side::Away => assert_eq!(game.stats.away_saves, 0),
+        }
+    }
+}
+
+#[test]
 fn goalkeeper_does_not_block_a_shot_outside_body_reach() {
     let mut game = live_match(132, quick()).expect("valid settings");
     let field_half_length = game.settings.field_length * 0.5;

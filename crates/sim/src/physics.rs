@@ -13,6 +13,9 @@ const NET_RESTITUTION: f32 = 0.10;
 const GOALKEEPER_BODY_RADIUS: f32 = 0.42;
 const GOALKEEPER_BODY_BOTTOM: f32 = 0.35;
 const GOALKEEPER_BODY_TOP: f32 = 1.85;
+const GOALKEEPER_LATERAL_REACH_HALF_WIDTH: f32 = 0.70;
+const GOALKEEPER_LATERAL_REACH_HEIGHT: f32 = 1.20;
+const GOALKEEPER_LATERAL_REACH_RADIUS: f32 = 0.14;
 const MIN_GOALKEEPER_SAVE_SPEED: f32 = 8.0;
 const GOALKEEPER_SAVE_RESTITUTION: f32 = 0.35;
 
@@ -138,17 +141,54 @@ impl Match {
 
             let capsule_start = keeper_position + Vec3::Z * GOALKEEPER_BODY_BOTTOM;
             let capsule_end = keeper_position + Vec3::Z * GOALKEEPER_BODY_TOP;
-            let combined_radius = self.ball.radius + GOALKEEPER_BODY_RADIUS;
-            let (_, _, closest_ball, closest_body) = closest_segment_points(
-                previous_position,
-                self.ball.position,
-                capsule_start,
-                capsule_end,
-            );
-            let separation = closest_ball - closest_body;
-            if separation.length_squared() >= combined_radius * combined_radius {
-                continue;
+            let lateral_reach_start = keeper_position
+                + Vec3::new(
+                    0.0,
+                    -GOALKEEPER_LATERAL_REACH_HALF_WIDTH,
+                    GOALKEEPER_LATERAL_REACH_HEIGHT,
+                );
+            let lateral_reach_end = keeper_position
+                + Vec3::new(
+                    0.0,
+                    GOALKEEPER_LATERAL_REACH_HALF_WIDTH,
+                    GOALKEEPER_LATERAL_REACH_HEIGHT,
+                );
+            let mut selected_contact: Option<(Vec3, Vec3, f32, f32)> = None;
+            for (contact_start, contact_end, combined_radius) in [
+                (
+                    capsule_start,
+                    capsule_end,
+                    self.ball.radius + GOALKEEPER_BODY_RADIUS,
+                ),
+                (
+                    lateral_reach_start,
+                    lateral_reach_end,
+                    self.ball.radius + GOALKEEPER_LATERAL_REACH_RADIUS,
+                ),
+            ] {
+                let (_, _, closest_ball, closest_keeper) = closest_segment_points(
+                    previous_position,
+                    self.ball.position,
+                    contact_start,
+                    contact_end,
+                );
+                let separation = closest_ball - closest_keeper;
+                let distance_squared = separation.length_squared();
+                if distance_squared >= combined_radius * combined_radius {
+                    continue;
+                }
+                let penetration = combined_radius - distance_squared.sqrt();
+                if selected_contact
+                    .is_none_or(|(_, _, _, best_penetration)| penetration > best_penetration)
+                {
+                    selected_contact =
+                        Some((closest_ball, closest_keeper, combined_radius, penetration));
+                }
             }
+            let Some((closest_ball, closest_keeper, combined_radius, _)) = selected_contact else {
+                continue;
+            };
+            let separation = closest_ball - closest_keeper;
 
             let goal_direction_vector = Vec3::X * goal_direction;
             let normal = if separation.length_squared() > 1.0e-10 {
