@@ -734,6 +734,84 @@ fn fast_goal_plane_crossing_scores_once_then_resets_after_goal_pause() {
 }
 
 #[test]
+fn direct_throw_in_cannot_score_and_uses_goal_kick_or_corner_in_both_directions() {
+    let cases = [
+        (Side::Home, 1.0, RestartKind::GoalKick, Side::Away),
+        (Side::Home, -1.0, RestartKind::Corner, Side::Away),
+        (Side::Away, -1.0, RestartKind::GoalKick, Side::Home),
+        (Side::Away, 1.0, RestartKind::Corner, Side::Home),
+    ];
+    for (index, (throwing_side, goal_direction, expected_kind, expected_team)) in
+        cases.into_iter().enumerate()
+    {
+        let (mut game, taker) = released_throw_in_by_side(1200 + index as u64, throwing_side);
+        let field_x = game.settings.field_length * 0.5;
+        for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+            player.position = Vec3::new(0.0, 25.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+        game.ball.position = Vec3::new(goal_direction * (field_x - 0.1), 1.2, 1.0);
+        game.ball.velocity = Vec3::new(goal_direction * 35.0, 0.0, 0.0);
+        assert_eq!(game.throw_in_handling_restriction, Some(taker));
+
+        game.step(Input::default())
+            .expect("direct throw-in crossing the goal plane");
+
+        assert_eq!(game.stats.goals, 0);
+        let restart = game
+            .restart
+            .expect("goal-line restart follows an invalid score");
+        assert_eq!(restart.kind, expected_kind);
+        assert_eq!(restart.awarded_to, expected_team);
+        assert_eq!(game.throw_in_handling_restriction, None);
+        match expected_kind {
+            RestartKind::GoalKick => assert_eq!(game.stats.goal_kicks, 1),
+            RestartKind::Corner => assert_eq!(game.stats.corners, 1),
+            _ => panic!("direct throw-in goal must become a goal kick or corner"),
+        }
+    }
+}
+
+#[test]
+fn throw_in_can_score_after_another_player_records_a_live_touch() {
+    for (index, throwing_side) in [Side::Home, Side::Away].into_iter().enumerate() {
+        let (mut game, taker) = released_throw_in_by_side(1210 + index as u64, throwing_side);
+        let intermediate = Possession {
+            side: throwing_side,
+            player_id: if taker.player_id == 8 { 7 } else { 8 },
+        };
+        assert!(!game.record_live_ball_touch(intermediate, Input::default()));
+        assert_eq!(game.throw_in_handling_restriction, None);
+        assert_eq!(game.last_touch, Some(intermediate));
+
+        for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+            player.position = Vec3::new(0.0, 25.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+        let goal_direction = game.attacking_sign(throwing_side);
+        let field_x = game.settings.field_length * 0.5;
+        game.ball.position = Vec3::new(goal_direction * (field_x - 0.1), 1.2, 1.0);
+        game.ball.velocity = Vec3::new(goal_direction * 35.0, 0.0, 0.0);
+
+        game.step(Input::default())
+            .expect("score after a recorded intervening player touch");
+
+        assert_eq!(game.stats.goals, 1);
+        assert_eq!(
+            game.stats.home_goals,
+            if throwing_side == Side::Home { 1 } else { 0 }
+        );
+        assert_eq!(
+            game.stats.away_goals,
+            if throwing_side == Side::Away { 1 } else { 0 }
+        );
+        assert_eq!(game.goal_pause, 60);
+        assert_eq!(game.pending_kickoff, Some(throwing_side.opponent()));
+        assert!(game.restart.is_none());
+    }
+}
+
+#[test]
 fn fast_goal_and_rear_net_crossing_absorbs_symmetrically_and_scores_once() {
     let mut outcomes = Vec::new();
     for (seed, direction, net_index) in [(114, 1.0_f32, 0), (115, -1.0_f32, 1)] {

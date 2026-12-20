@@ -237,6 +237,10 @@ impl Match {
     }
 
     pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
+        // A throw-in cannot score directly; the restriction clears on another player's touch.
+        if self.throw_in_handling_restriction.is_some() {
+            return;
+        }
         let field_x = self.settings.field_length * 0.5;
         let goal_height = self.settings.goal_height;
         let goal_plane = field_x + self.ball.radius;
