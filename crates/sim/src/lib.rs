@@ -384,6 +384,8 @@ pub struct Match {
     corner_own_goal_restriction: Option<Possession>,
     /// Goal-kick taker whose own goal cannot count without another touch.
     goal_kick_own_goal_restriction: Option<Possession>,
+    /// Kickoff taker whose direct entry into their own goal cannot count.
+    kickoff_own_goal_restriction: Option<Possession>,
     kickoff_taker: Option<Possession>,
     pending_advantage: Option<PendingAdvantage>,
     pending_restart: Option<RestartState>,
@@ -487,6 +489,7 @@ impl Match {
             direct_free_kick_own_goal_restriction: None,
             corner_own_goal_restriction: None,
             goal_kick_own_goal_restriction: None,
+            kickoff_own_goal_restriction: None,
             kickoff_taker: None,
             pending_advantage: None,
             pending_restart: None,
@@ -662,6 +665,7 @@ impl Match {
         self.direct_free_kick_own_goal_restriction = None;
         self.corner_own_goal_restriction = None;
         self.goal_kick_own_goal_restriction = None;
+        self.kickoff_own_goal_restriction = None;
         self.kickoff_taker = None;
         self.pending_advantage = None;
         self.pending_pass = None;
@@ -761,6 +765,7 @@ impl Match {
         self.direct_free_kick_own_goal_restriction = None;
         self.corner_own_goal_restriction = None;
         self.goal_kick_own_goal_restriction = None;
+        self.kickoff_own_goal_restriction = None;
         self.kickoff_taker = None;
         self.pending_advantage = None;
         self.pending_kickoff = None;
@@ -1086,6 +1091,13 @@ impl Match {
             add(&mut h, 0);
         }
         if let Some(taker) = self.kickoff_taker {
+            add(&mut h, 1);
+            add(&mut h, taker.side.index() as u64);
+            add(&mut h, taker.player_id as u64);
+        } else {
+            add(&mut h, 0);
+        }
+        if let Some(taker) = self.kickoff_own_goal_restriction {
             add(&mut h, 1);
             add(&mut h, taker.side.index() as u64);
             add(&mut h, taker.player_id as u64);

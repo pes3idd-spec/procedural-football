@@ -286,6 +286,9 @@ impl Match {
             || self
                 .goal_kick_own_goal_restriction
                 .is_some_and(|taker| taker.side != scoring_side)
+            || self
+                .kickoff_own_goal_restriction
+                .is_some_and(|taker| taker.side != scoring_side)
         {
             return;
         }

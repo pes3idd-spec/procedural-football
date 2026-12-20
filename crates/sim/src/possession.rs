@@ -351,8 +351,15 @@ impl Match {
         {
             self.goal_kick_own_goal_restriction = None;
         }
+        if self
+            .kickoff_own_goal_restriction
+            .is_some_and(|taker| taker != touch)
+        {
+            self.kickoff_own_goal_restriction = None;
+        }
         if let Some(kickoff_taker) = self.kickoff_taker.take() {
             if kickoff_taker == touch {
+                self.kickoff_own_goal_restriction = Some(touch);
                 self.restart_taker = Some(touch);
                 self.restart_taker_since_step = Some(self.steps);
                 self.last_touch = Some(touch);
