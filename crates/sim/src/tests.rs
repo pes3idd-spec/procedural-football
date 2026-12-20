@@ -2082,6 +2082,81 @@ fn goalkeeper_can_claim_a_teammate_pass_after_an_intervening_player_touch() {
 }
 
 #[test]
+fn goalkeeper_cannot_claim_a_teammates_direct_throw_in_before_another_touch() {
+    for (seed, side, height) in [
+        (170, Side::Home, 0.11),
+        (171, Side::Home, 1.8),
+        (172, Side::Away, 0.11),
+        (173, Side::Away, 1.8),
+    ] {
+        let (mut game, taker) = released_throw_in_by_side(seed, side);
+        assert_eq!(game.throw_in_handling_restriction, Some(taker));
+        stage_goalkeeper_claim(&mut game, side, height);
+        let mut twin = game.clone();
+
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        let restart = game.restart.expect("illegal throw-in handling is whistled");
+        assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+        assert_eq!(restart.awarded_to, side.opponent());
+        assert_eq!(game.possession, None);
+        assert_eq!(game.stats.indirect_free_kicks, 1);
+        assert_eq!(game.throw_in_handling_restriction, None);
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+}
+
+#[test]
+fn goalkeeper_throw_in_restriction_clears_after_other_touches_and_ignores_opponent_throws() {
+    for (seed, keeper_side, deflector_side) in [
+        (174, Side::Home, Side::Home),
+        (175, Side::Home, Side::Away),
+        (176, Side::Away, Side::Away),
+        (177, Side::Away, Side::Home),
+    ] {
+        let (mut game, _) = released_throw_in_by_side(seed, keeper_side);
+        stage_goalkeeper_claim(&mut game, keeper_side, 1.8);
+        let deflector = Possession {
+            side: deflector_side,
+            player_id: 7,
+        };
+        assert!(!game.record_live_ball_touch(deflector, Input::default()));
+        assert_eq!(game.throw_in_handling_restriction, None);
+
+        game.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(
+            game.possession,
+            Some(Possession {
+                side: keeper_side,
+                player_id: 0,
+            })
+        );
+        assert_eq!(game.restart, None);
+        assert_eq!(game.stats.indirect_free_kicks, 0);
+    }
+
+    for (seed, keeper_side) in [(178, Side::Home), (179, Side::Away)] {
+        let (mut game, _) = released_throw_in_by_side(seed, keeper_side.opponent());
+        stage_goalkeeper_claim(&mut game, keeper_side, 0.11);
+
+        game.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(
+            game.possession,
+            Some(Possession {
+                side: keeper_side,
+                player_id: 0,
+            })
+        );
+        assert_eq!(game.restart, None);
+        assert_eq!(game.stats.indirect_free_kicks, 0);
+        assert_eq!(game.throw_in_handling_restriction, None);
+    }
+}
+
+#[test]
 fn goalkeeper_catches_reachable_high_ball_inside_own_area_for_both_sides() {
     for (seed, side) in [(154, Side::Home), (155, Side::Away)] {
         let mut game = live_match(seed, quick()).expect("valid settings");
@@ -3536,6 +3611,56 @@ fn released_home_restart(seed: u64, kind: RestartKind) -> (Match, Possession) {
     (game, taker)
 }
 
+fn released_throw_in_by_side(seed: u64, side: Side) -> (Match, Possession) {
+    let mut game = live_match(seed, quick()).expect("valid settings");
+    let player_id = if side == Side::Home {
+        game.home[game.controlled_player].id
+    } else {
+        6
+    };
+    let taker = Possession { side, player_id };
+    let position = Vec3::new(0.0, game.settings.field_width * 0.5, game.ball.radius);
+    let restart = RestartState {
+        kind: RestartKind::ThrowIn,
+        awarded_to: side,
+        position,
+        ticks_remaining: 0,
+    };
+    game.pending_restart = Some(restart);
+    game.possession = Some(taker);
+    game.last_touch = Some(taker);
+    game.restart_release_latched = false;
+    game.step(Input {
+        restart_release: true,
+        ..Input::default()
+    })
+    .expect("release throw-in for either side");
+    assert_eq!(game.restart_taker, Some(taker));
+    assert_eq!(game.throw_in_handling_restriction, Some(taker));
+    game.steps = game.steps.saturating_add(1);
+    (game, taker)
+}
+
+fn stage_goalkeeper_claim(game: &mut Match, side: Side, ball_height: f32) {
+    let goal_direction = -game.attacking_sign(side);
+    let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+    let ball_position = Vec3::new(goal_line_x - goal_direction * 8.0, 0.0, ball_height);
+    for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+        player.position = Vec3::new(0.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    let keeper_team = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    keeper_team[0].position = Vec3::new(ball_position.x + goal_direction, 0.0, 0.0);
+    game.ball.position = ball_position;
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = None;
+    game.pending_pass = None;
+}
+
 fn isolate_restart_taker(game: &mut Match, taker: Possession) {
     for player in game.home.iter_mut().chain(game.away.iter_mut()) {
         if player.side == taker.side && player.id == taker.player_id {
@@ -3820,4 +3945,17 @@ fn restart_taker_and_kickoff_taker_restrictions_participate_in_state_hash() {
         player_id: 9,
     });
     assert_ne!(kickoff.state_hash(), base.state_hash());
+
+    let mut throw_in = base.clone();
+    throw_in.throw_in_handling_restriction = Some(Possession {
+        side: Side::Away,
+        player_id: 6,
+    });
+    assert_ne!(throw_in.state_hash(), base.state_hash());
+    let mut different_taker = throw_in.clone();
+    different_taker.throw_in_handling_restriction = Some(Possession {
+        side: Side::Away,
+        player_id: 7,
+    });
+    assert_ne!(different_taker.state_hash(), throw_in.state_hash());
 }

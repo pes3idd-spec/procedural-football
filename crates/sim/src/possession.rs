@@ -249,14 +249,16 @@ impl Match {
 
     fn set_possession(&mut self, owner: Possession, input: Input) {
         if owner.player_id == 0
-            && self.pending_pass.is_some_and(|pass| {
+            && (self.pending_pass.is_some_and(|pass| {
                 pass.side == owner.side
                     && self.last_touch
                         == Some(Possession {
                             side: pass.side,
                             player_id: pass.player_id,
                         })
-            })
+            }) || self
+                .throw_in_handling_restriction
+                .is_some_and(|taker| taker.side == owner.side))
         {
             self.last_touch = Some(owner);
             let field_x = self.settings.field_length * 0.5;
@@ -318,6 +320,12 @@ impl Match {
             .any(|player| player.id == touch.player_id && player.sent_off)
         {
             return true;
+        }
+        if self
+            .throw_in_handling_restriction
+            .is_some_and(|taker| taker != touch)
+        {
+            self.throw_in_handling_restriction = None;
         }
         if let Some(kickoff_taker) = self.kickoff_taker.take() {
             if kickoff_taker == touch {

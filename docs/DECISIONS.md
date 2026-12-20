@@ -197,6 +197,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - On release of a throw-in, corner, goal kick, direct or indirect free kick, or penalty, record the restart taker. For the opening and second-half kickoffs, track the kicker's first live touch and then apply the same restriction. If that same player next regains control, physically deflects the ball, or makes an event-timed kick before another player touches the ball, award an indirect free kick to the opponents at the clamped contact position.
 - Clear the restriction after another player's recorded touch or a new dead-ball transition. Hash the active taker and the first-touch simulation step; the step guard prevents a collision later in the same kickoff tick from being misclassified as a second touch. The implementation covers the simulator's live-touch routes, including goalkeeper body contacts, but is not a full referee sequence, dedicated set-piece animation, or complete restart-law model.
 
+### M5 goalkeeper direct throw-in handling
+
+- Record the throw-in taker when a throw-in is released. If the active goalkeeper claims the ball for the same side before any other recorded player touch, award an indirect free kick to the opponents at the keeper's contact position. Clear this restriction after another player's recorded touch or a new dead-ball transition, and do not set it for other restart types. Reuse the existing low/high goalkeeper possession paths and include the taker identity in `state_hash`.
+- This is a narrow simulation proxy: the model does not identify hand versus foot contact or capture unrecorded contacts, and it is not complete Law 12 adjudication or a rendered catch/hand animation.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
