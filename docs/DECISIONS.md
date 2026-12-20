@@ -102,6 +102,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Let an active goalkeeper claim a free ball only within its own penalty area, at or below 0.72 m, no faster than 4 m/s, and within 1.25 m. Compare this candidate with ordinary player control by distance and stable side/player ID; the closest eligible player wins, so a nearby outfielder is not displaced by a keeper claim.
 - Route the claim through the existing possession/live-touch path so last touch, offside, pass completion and restart double-touch rules remain shared. Skip claims during restarts, goal pauses and after the match. This is a deterministic low-ball possession pickup without a glove/catch animation, dive, high-ball handling, reaction delay or general distribution utility; thresholds are initial choices, not calibrated.
 
+### M5 goalkeeper high-ball possession catch
+
+- For a live loose ball in the keeper's own penalty area, model a standing high-ball claim when the ball center is above 0.72 m and no higher than 2.1 m, total speed is at most 8 m/s, and planar distance to the keeper is at most 1.25 m. Exclude dismissed keepers and reuse the existing live-touch/possession path.
+- Treat this as a bounded deterministic possession rule, not a rendered glove catch: do not imply a catch animation, hand IK, dive, reaction model or distribution behavior. These first-pass bounds need future visual/gameplay balance validation.
+
 ### M5 primary defensive chaser
 
 - During movement updates, assign at most one primary pursuer per defending team: the nearest eligible outfielder within a strict 19 m planar radius of the ball's ground projection. Exclude the goalkeeper, sent-off players, and the Home human-controlled player; resolve equal distances by stable roster ID. If the team has possession, assign no defensive pursuer. Keep the AI ball carrier on its existing target toward the attacking goal so separating the defensive chase role does not make an attacking carrier return to its formation anchor.

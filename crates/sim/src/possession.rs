@@ -11,6 +11,9 @@ const DRIBBLE_OFFSET: f32 = 0.58;
 const GOALKEEPER_CATCH_RADIUS: f32 = 1.25;
 const GOALKEEPER_CATCH_MAX_BALL_SPEED: f32 = 4.0;
 const GOALKEEPER_CATCH_MAX_BALL_HEIGHT: f32 = 0.72;
+const GOALKEEPER_HIGH_CATCH_MAX_BALL_SPEED: f32 = 8.0;
+const GOALKEEPER_HIGH_CATCH_MAX_BALL_HEIGHT: f32 = 2.1;
+const GOALKEEPER_HIGH_CATCH_PLANAR_RADIUS: f32 = 1.25;
 
 impl Match {
     pub(super) fn sync_possession_ball(&mut self) {
@@ -50,6 +53,18 @@ impl Match {
         if self.possession.is_some() {
             self.sync_possession_ball();
             if self.possession.is_some() {
+                return;
+            }
+        }
+
+        if self.ball.position.z > CONTROL_HEIGHT {
+            let ball_position = self.ball.position;
+            let ball_velocity = self.ball.velocity;
+            if let Some((_, receiver)) =
+                self.goalkeeper_high_catch_candidate(ball_position, ball_velocity)
+            {
+                self.set_possession(receiver, input);
+                self.sync_possession_ball();
                 return;
             }
         }
@@ -175,6 +190,49 @@ impl Match {
                 let distance = keeper.position.distance(ball_position);
                 (distance <= GOALKEEPER_CATCH_RADIUS).then_some((
                     distance,
+                    Possession {
+                        side: keeper.side,
+                        player_id: keeper.id,
+                    },
+                ))
+            })
+            .min_by(|(distance_a, owner_a), (distance_b, owner_b)| {
+                distance_a
+                    .total_cmp(distance_b)
+                    .then_with(|| owner_a.side.index().cmp(&owner_b.side.index()))
+                    .then_with(|| owner_a.player_id.cmp(&owner_b.player_id))
+            })
+    }
+
+    fn goalkeeper_high_catch_candidate(
+        &self,
+        ball_position: Vec3,
+        ball_velocity: Vec3,
+    ) -> Option<(f32, Possession)> {
+        if ball_position.z <= CONTROL_HEIGHT
+            || ball_position.z > GOALKEEPER_HIGH_CATCH_MAX_BALL_HEIGHT
+            || ball_velocity.length_squared()
+                > GOALKEEPER_HIGH_CATCH_MAX_BALL_SPEED * GOALKEEPER_HIGH_CATCH_MAX_BALL_SPEED
+        {
+            return None;
+        }
+        self.home
+            .iter()
+            .chain(self.away.iter())
+            .filter(|player| player.id == 0 && !player.sent_off)
+            .filter_map(|keeper| {
+                let goal_direction = -self.attacking_sign(keeper.side);
+                let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+                let depth = (goal_line_x - ball_position.x) * goal_direction;
+                if !(0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                    || ball_position.y.abs() > PENALTY_AREA_HALF_WIDTH
+                {
+                    return None;
+                }
+                let offset = ball_position - keeper.position;
+                let planar_distance = Vec3::new(offset.x, offset.y, 0.0).length();
+                (planar_distance <= GOALKEEPER_HIGH_CATCH_PLANAR_RADIUS).then_some((
+                    planar_distance,
                     Possession {
                         side: keeper.side,
                         player_id: keeper.id,
