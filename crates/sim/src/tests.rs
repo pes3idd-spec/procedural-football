@@ -5660,6 +5660,81 @@ fn slide_tackle_inside_penalty_area_awards_and_releases_a_penalty_in_both_direct
     }
 }
 
+#[test]
+fn penalty_goalkeeper_stays_on_goal_line_through_setup_for_both_sides_and_ends() {
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let mut game = live_match(2110 + (side_index * 2 + end_index) as u64, quick())
+                .expect("valid settings");
+            game.switched_ends = switched_ends;
+            let defending_side = awarded_to.opponent();
+            let goalkeeper = if defending_side == Side::Home {
+                &mut game.home[0]
+            } else {
+                &mut game.away[0]
+            };
+            goalkeeper.position = Vec3::new(0.0, 8.0, 0.0);
+            goalkeeper.velocity = Vec3::new(2.0, 1.0, 0.0);
+
+            let attack_sign = game.attacking_sign(awarded_to);
+            let field_half_length = game.settings.field_length * 0.5;
+            let penalty_spot = Vec3::new(
+                attack_sign * (field_half_length - 11.0),
+                0.0,
+                game.ball.radius,
+            );
+            game.start_dead_ball_restart(
+                RestartKind::Penalty,
+                awarded_to,
+                penalty_spot,
+                Input::default(),
+            );
+
+            let goal_line_x = -attack_sign * field_half_length;
+            let lateral_limit = game.settings.goal_width * 0.5 - 0.5;
+            let goalkeeper_position = if defending_side == Side::Home {
+                game.home[0].position
+            } else {
+                game.away[0].position
+            };
+            assert_eq!(goalkeeper_position.x, goal_line_x);
+            assert!(goalkeeper_position.y.abs() <= lateral_limit);
+
+            let mut twin = game.clone();
+            for _ in 0..RESTART_PAUSE_TICKS {
+                game.step(Input::default()).expect("advance penalty setup");
+                twin.step(Input::default()).expect("repeat penalty setup");
+                assert_eq!(game.state_hash(), twin.state_hash());
+                let goalkeeper_position = if defending_side == Side::Home {
+                    game.home[0].position
+                } else {
+                    game.away[0].position
+                };
+                assert!((goalkeeper_position.x - goal_line_x).abs() < 1.0e-5);
+                assert!(goalkeeper_position.y.abs() <= lateral_limit + 1.0e-5);
+            }
+            assert!(game.restart.is_none());
+            assert!(game.pending_restart.is_some());
+
+            if awarded_to == Side::Home {
+                for _ in 0..3 {
+                    game.step(Input::default())
+                        .expect("wait for Home penalty release");
+                    twin.step(Input::default())
+                        .expect("repeat waiting for Home penalty release");
+                    assert_eq!(game.state_hash(), twin.state_hash());
+                    let goalkeeper_position = if defending_side == Side::Home {
+                        game.home[0].position
+                    } else {
+                        game.away[0].position
+                    };
+                    assert!((goalkeeper_position.x - goal_line_x).abs() < 1.0e-5);
+                }
+            }
+        }
+    }
+}
+
 fn released_home_restart(seed: u64, kind: RestartKind) -> (Match, Possession) {
     let mut game = live_match(seed, quick()).expect("valid settings");
     let taker = Possession {

@@ -696,6 +696,9 @@ impl Match {
         if kind == RestartKind::GoalKick {
             self.stage_goal_kick_opponents_outside_penalty_area(awarded_to);
         }
+        if kind == RestartKind::Penalty {
+            self.stage_penalty_goalkeeper_on_line(awarded_to);
+        }
         if kind == RestartKind::Corner {
             self.stage_corner_opponents_outside_arc(awarded_to, position);
         }
@@ -985,6 +988,9 @@ impl Match {
                 }
                 if restart.kind == RestartKind::GoalKick {
                     self.stage_goal_kick_opponents_outside_penalty_area(restart.awarded_to);
+                }
+                if restart.kind == RestartKind::Penalty {
+                    self.stage_penalty_goalkeeper_on_line(restart.awarded_to);
                 }
                 if restart.kind == RestartKind::Corner {
                     self.stage_corner_opponents_outside_arc(restart.awarded_to, restart.position);

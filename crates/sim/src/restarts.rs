@@ -1,5 +1,6 @@
 //! Deterministic release profiles for awarded set pieces.
 
+use super::gameplay::GOALKEEPER_POST_CLEARANCE;
 use super::referees::{PENALTY_AREA_DEPTH, PENALTY_AREA_HALF_WIDTH};
 use super::{Input, Match, RestartKind, RestartState, Side};
 use glam::Vec3;
@@ -227,6 +228,26 @@ impl Match {
                 player.position.x = staging_x;
                 player.velocity = Vec3::ZERO;
             }
+        }
+    }
+
+    pub(super) fn stage_penalty_goalkeeper_on_line(&mut self, awarded_to: Side) {
+        let goal_direction = -self.attacking_sign(awarded_to);
+        let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+        let lateral_limit = (self.settings.goal_width * 0.5 - GOALKEEPER_POST_CLEARANCE).max(0.0);
+        let defending_team = if awarded_to == Side::Home {
+            &mut self.away
+        } else {
+            &mut self.home
+        };
+        if let Some(goalkeeper) = defending_team
+            .iter_mut()
+            .find(|player| player.id == 0 && !player.sent_off)
+        {
+            goalkeeper.position.x = goal_line_x;
+            goalkeeper.position.y = goalkeeper.position.y.clamp(-lateral_limit, lateral_limit);
+            goalkeeper.position.z = 0.0;
+            goalkeeper.velocity = Vec3::ZERO;
         }
     }
 
