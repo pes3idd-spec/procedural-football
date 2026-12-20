@@ -202,6 +202,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Record the throw-in taker when a throw-in is released. If the active goalkeeper claims the ball for the same side before any other recorded player touch, award an indirect free kick to the opponents at the keeper's contact position. Clear this restriction after another player's recorded touch or a new dead-ball transition, and do not set it for other restart types. Reuse the existing low/high goalkeeper possession paths and include the taker identity in `state_hash`.
 - This is a narrow simulation proxy: the model does not identify hand versus foot contact or capture unrecorded contacts, and it is not complete Law 12 adjudication or a rendered catch/hand animation.
 
+### M5 direct throw-in goal handling
+
+- While the released throw-in's tracked no-other-player-touch restriction is active, skip goal registration. Reuse the existing goal-line restart classifier: direct entry into the opponent's goal becomes a goal kick, while direct entry into the thrower's own goal becomes a corner. A recorded touch by another player clears the restriction, after which ordinary goal scoring applies.
+- Keep this rule on the existing touch-invalidation state rather than adding a second throw-in state variable. Regressions cover both teams and both goal ends, the correct restart and awarded team, and scoring after a recorded intervening touch. The result is limited by the simulator's recorded-touch coverage and does not imply full throw-in-law or interactive-gameplay acceptance.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
