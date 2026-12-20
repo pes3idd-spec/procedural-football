@@ -65,6 +65,10 @@ impl Match {
             if let Some((_, receiver)) =
                 self.goalkeeper_high_catch_candidate(ball_position, ball_velocity)
             {
+                if !self.goalkeeper_inside_own_penalty_area(receiver.side, ball_position) {
+                    self.award_goalkeeper_outside_area_handling(receiver, ball_position, input);
+                    return;
+                }
                 self.set_possession(receiver, input);
                 self.begin_goalkeeper_hand_control(receiver);
                 self.sync_possession_ball();
@@ -110,18 +114,31 @@ impl Match {
                 });
             let keeper_receiver = self.goalkeeper_catch_candidate(ball_position, ball_velocity);
             let receiver = receiver
+                .map(|(distance, owner)| (distance, owner, false))
                 .into_iter()
-                .chain(keeper_receiver)
-                .min_by(|(distance_a, owner_a), (distance_b, owner_b)| {
-                    distance_a
-                        .total_cmp(distance_b)
-                        .then_with(|| owner_a.side.index().cmp(&owner_b.side.index()))
-                        .then_with(|| owner_a.player_id.cmp(&owner_b.player_id))
-                })
-                .map(|(_, owner)| owner);
-            if let Some(receiver) = receiver {
+                .chain(keeper_receiver.map(|(distance, owner)| (distance, owner, true)))
+                .min_by(
+                    |(distance_a, owner_a, keeper_catch_a),
+                     (distance_b, owner_b, keeper_catch_b)| {
+                        distance_a
+                            .total_cmp(distance_b)
+                            .then_with(|| owner_a.side.index().cmp(&owner_b.side.index()))
+                            .then_with(|| owner_a.player_id.cmp(&owner_b.player_id))
+                            .then_with(|| keeper_catch_a.cmp(keeper_catch_b))
+                    },
+                )
+                .map(|(_, owner, is_goalkeeper_catch)| (owner, is_goalkeeper_catch));
+            if let Some((receiver, is_goalkeeper_catch)) = receiver {
+                if is_goalkeeper_catch
+                    && !self.goalkeeper_inside_own_penalty_area(receiver.side, ball_position)
+                {
+                    self.award_goalkeeper_outside_area_handling(receiver, ball_position, input);
+                    return;
+                }
                 self.set_possession(receiver, input);
-                self.begin_goalkeeper_hand_control(receiver);
+                if is_goalkeeper_catch {
+                    self.begin_goalkeeper_hand_control(receiver);
+                }
                 self.sync_possession_ball();
                 return;
             }
@@ -183,14 +200,6 @@ impl Match {
             .chain(self.away.iter())
             .filter(|player| player.id == 0 && !player.sent_off)
             .filter_map(|keeper| {
-                let goal_direction = -self.attacking_sign(keeper.side);
-                let goal_line_x = goal_direction * self.settings.field_length * 0.5;
-                let depth = (goal_line_x - ball_position.x) * goal_direction;
-                if !(0.0..=PENALTY_AREA_DEPTH).contains(&depth)
-                    || ball_position.y.abs() > PENALTY_AREA_HALF_WIDTH
-                {
-                    return None;
-                }
                 let distance = keeper.position.distance(ball_position);
                 (distance <= GOALKEEPER_CATCH_RADIUS).then_some((
                     distance,
@@ -225,14 +234,6 @@ impl Match {
             .chain(self.away.iter())
             .filter(|player| player.id == 0 && !player.sent_off)
             .filter_map(|keeper| {
-                let goal_direction = -self.attacking_sign(keeper.side);
-                let goal_line_x = goal_direction * self.settings.field_length * 0.5;
-                let depth = (goal_line_x - ball_position.x) * goal_direction;
-                if !(0.0..=PENALTY_AREA_DEPTH).contains(&depth)
-                    || ball_position.y.abs() > PENALTY_AREA_HALF_WIDTH
-                {
-                    return None;
-                }
                 let offset = ball_position - keeper.position;
                 let planar_distance = Vec3::new(offset.x, offset.y, 0.0).length();
                 (planar_distance <= GOALKEEPER_HIGH_CATCH_PLANAR_RADIUS).then_some((
@@ -255,16 +256,7 @@ impl Match {
         if owner.player_id != 0 || self.possession != Some(owner) {
             return;
         }
-        let keeper_position = match owner.side {
-            Side::Home => &self.home,
-            Side::Away => &self.away,
-        }
-        .iter()
-        .find(|player| player.id == owner.player_id && !player.sent_off)
-        .map(|player| player.position);
-        if keeper_position
-            .is_some_and(|position| self.goalkeeper_inside_own_penalty_area(owner.side, position))
-        {
+        if self.goalkeeper_inside_own_penalty_area(owner.side, self.ball.position) {
             self.goalkeeper_hand_control_ticks = Some(0);
         }
     }
@@ -274,6 +266,34 @@ impl Match {
         let goal_line_x = goal_direction * self.settings.field_length * 0.5;
         let depth = (goal_line_x - position.x) * goal_direction;
         (0.0..=PENALTY_AREA_DEPTH).contains(&depth) && position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+    }
+
+    fn award_goalkeeper_outside_area_handling(
+        &mut self,
+        keeper: Possession,
+        contact_position: Vec3,
+        input: Input,
+    ) {
+        self.last_touch = Some(keeper);
+        let field_half_length = self.settings.field_length * 0.5;
+        let field_half_width = self.settings.field_width * 0.5;
+        let restart_position = Vec3::new(
+            contact_position.x.clamp(
+                -field_half_length + self.ball.radius,
+                field_half_length - self.ball.radius,
+            ),
+            contact_position.y.clamp(
+                -field_half_width + self.ball.radius,
+                field_half_width - self.ball.radius,
+            ),
+            self.ball.radius,
+        );
+        self.start_dead_ball_restart(
+            RestartKind::DirectFreeKick,
+            keeper.side.opponent(),
+            restart_position,
+            input,
+        );
     }
 
     pub(super) fn advance_goalkeeper_hand_control(&mut self, input: Input) -> bool {
@@ -305,9 +325,10 @@ impl Match {
             self.goalkeeper_hand_control_ticks = None;
             return false;
         };
-        if !self.goalkeeper_inside_own_penalty_area(owner.side, keeper_position) {
-            self.goalkeeper_hand_control_ticks = None;
-            return false;
+        let contact_position = self.ball.position;
+        if !self.goalkeeper_inside_own_penalty_area(owner.side, contact_position) {
+            self.award_goalkeeper_outside_area_handling(owner, contact_position, input);
+            return true;
         }
 
         let next_ticks = ticks.saturating_add(1);

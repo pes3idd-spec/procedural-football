@@ -3083,6 +3083,8 @@ fn goalkeeper_hand_control_expires_after_eight_seconds_at_the_nearest_corner() {
             &mut game.away
         };
         keeper_team[0].position = keeper_position;
+        game.ball.position =
+            keeper_position + Vec3::new(game.attacking_sign(side) * 0.58, 0.0, game.ball.radius);
         game.possession = Some(owner);
 
         let allowed_ticks = goalkeeper_hand_control_allowed_ticks(game.settings.fixed_dt);
@@ -3130,7 +3132,10 @@ fn goalkeeper_hand_control_timeout_runs_in_the_fixed_step_loop() {
     let owner = Possession { side, player_id: 0 };
     let goal_direction = -game.attacking_sign(side);
     let goal_line_x = goal_direction * game.settings.field_length * 0.5;
-    game.away[0].position = Vec3::new(goal_line_x - goal_direction * 4.0, -8.0, 0.0);
+    let keeper_position = Vec3::new(goal_line_x - goal_direction * 4.0, -8.0, 0.0);
+    game.away[0].position = keeper_position;
+    game.ball.position =
+        keeper_position + Vec3::new(game.attacking_sign(side) * 0.58, 0.0, game.ball.radius);
     game.possession = Some(owner);
     game.goalkeeper_hand_control_ticks = Some(goalkeeper_hand_control_allowed_ticks(
         game.settings.fixed_dt,
@@ -3216,7 +3221,7 @@ fn goalkeeper_catches_reachable_high_ball_inside_own_area_for_both_sides() {
 }
 
 #[test]
-fn goalkeeper_rejects_high_balls_outside_its_catch_envelope() {
+fn goalkeeper_high_ball_claim_outside_own_area_awards_direct_free_kick() {
     let scenarios: [(&str, f32, f32, f32, f32, bool, bool); 6] = [
         ("above reach", 8.0, 2.11, 0.0, 1.0, false, false),
         ("too fast", 8.0, 1.8, 8.01, 1.0, false, false),
@@ -3263,15 +3268,24 @@ fn goalkeeper_rejects_high_balls_outside_its_catch_envelope() {
             game.resolve_player_ball_collisions(Input::default());
 
             assert_eq!(game.possession, None, "unexpected high-ball catch: {case}");
-            if restart {
+            if case == "outside area" && !restart {
+                let restart = game
+                    .restart
+                    .expect("an outside-area high-ball claim is penalised");
+                assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+                assert_eq!(restart.awarded_to, side.opponent());
+                assert_eq!(game.stats.direct_free_kicks, 1);
+            } else if restart {
                 assert!(game.restart.is_some(), "restart was cleared: {case}");
+            } else {
+                assert_eq!(game.restart, None, "unexpected restart: {case}");
             }
         }
     }
 }
 
 #[test]
-fn goalkeeper_does_not_claim_high_fast_outside_or_distant_balls_or_during_restart() {
+fn goalkeeper_low_ball_claim_outside_own_area_awards_direct_free_kick() {
     let scenarios: [(&str, f32, f32, f32, f32, bool, bool); 6] = [
         ("outside area", 16.6, 0.11, 0.0, 1.0, false, false),
         ("fast", 8.0, 0.11, 4.01, 1.0, false, false),
@@ -3297,7 +3311,8 @@ fn goalkeeper_does_not_claim_high_fast_outside_or_distant_balls_or_during_restar
             } else {
                 &mut game.away
             };
-            keeper_team[0].position = Vec3::new(ball_position.x + distance, 0.0, 0.0);
+            keeper_team[0].position =
+                Vec3::new(ball_position.x + goal_direction * distance, 0.0, 0.0);
             keeper_team[0].sent_off = sent_off;
             if restart {
                 game.start_dead_ball_restart(
@@ -3314,11 +3329,149 @@ fn goalkeeper_does_not_claim_high_fast_outside_or_distant_balls_or_during_restar
             game.resolve_player_ball_collisions(Input::default());
 
             assert_eq!(game.possession, None, "unexpected keeper claim: {case}");
-            if restart {
+            if case == "outside area" && !restart {
+                let restart = game
+                    .restart
+                    .expect("an outside-area low-ball claim is penalised");
+                assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+                assert_eq!(restart.awarded_to, side.opponent());
+                assert_eq!(game.stats.direct_free_kicks, 1);
+            } else if restart {
                 assert!(game.restart.is_some(), "restart was cleared: {case}");
+            } else {
+                assert_eq!(game.restart, None, "unexpected restart: {case}");
             }
         }
     }
+}
+
+#[test]
+fn goalkeeper_handling_outside_own_area_covers_both_sides_and_switched_ends() {
+    for (seed, side, switched_ends, depth, lateral, height) in [
+        (220, Side::Home, false, PENALTY_AREA_DEPTH + 0.01, 0.0, 0.11),
+        (
+            221,
+            Side::Away,
+            false,
+            8.0,
+            PENALTY_AREA_HALF_WIDTH + 0.01,
+            1.8,
+        ),
+        (222, Side::Home, true, PENALTY_AREA_DEPTH + 0.01, 0.0, 1.8),
+        (
+            223,
+            Side::Away,
+            true,
+            8.0,
+            -(PENALTY_AREA_HALF_WIDTH + 0.01),
+            0.11,
+        ),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        let goal_direction = -game.attacking_sign(side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let contact = Vec3::new(goal_line_x - goal_direction * depth, lateral, height);
+        for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+            player.position = Vec3::new(0.0, 30.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+        let keeper_team = if side == Side::Home {
+            &mut game.home
+        } else {
+            &mut game.away
+        };
+        keeper_team[0].position = Vec3::new(contact.x + goal_direction, contact.y, 0.0);
+        game.ball.position = contact;
+        game.ball.velocity = Vec3::ZERO;
+        game.possession = None;
+        game.last_touch = None;
+        let mut twin = game.clone();
+
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        let restart = game
+            .restart
+            .expect("modeled outside-area keeper hand contact stops play");
+        assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+        assert_eq!(restart.awarded_to, side.opponent());
+        assert_eq!(
+            restart.position,
+            Vec3::new(contact.x, contact.y, game.ball.radius)
+        );
+        assert_eq!(game.stats.direct_free_kicks, 1);
+        assert_eq!(game.possession, None);
+        assert_eq!(game.last_touch, Some(Possession { side, player_id: 0 }));
+        assert_eq!(game.goalkeeper_hand_control_ticks, None);
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+}
+
+#[test]
+fn goalkeeper_hand_control_crossing_outside_own_area_awards_direct_free_kick() {
+    for (seed, side, switched_ends) in [
+        (224, Side::Home, false),
+        (225, Side::Away, false),
+        (226, Side::Home, true),
+        (227, Side::Away, true),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        let goal_direction = -game.attacking_sign(side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let contact = Vec3::new(
+            goal_line_x - goal_direction * (PENALTY_AREA_DEPTH + 0.01),
+            0.0,
+            game.ball.radius,
+        );
+        let keeper_team = if side == Side::Home {
+            &mut game.home
+        } else {
+            &mut game.away
+        };
+        keeper_team[0].position = contact;
+        game.ball.position = contact;
+        game.possession = Some(Possession { side, player_id: 0 });
+        game.goalkeeper_hand_control_ticks = Some(30);
+
+        assert!(game.advance_goalkeeper_hand_control(Input::default()));
+
+        let restart = game
+            .restart
+            .expect("hand-control crossing outside the area is penalised");
+        assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+        assert_eq!(restart.awarded_to, side.opponent());
+        assert_eq!(restart.position, contact);
+        assert_eq!(game.stats.direct_free_kicks, 1);
+        assert_eq!(game.goalkeeper_hand_control_ticks, None);
+    }
+}
+
+#[test]
+fn goalkeeper_hand_control_starts_when_ball_contact_is_inside_even_if_keeper_body_is_outside() {
+    let mut game = live_match(228, quick()).expect("valid settings");
+    let side = Side::Home;
+    let goal_direction = -game.attacking_sign(side);
+    let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+    let ball_position = Vec3::new(goal_line_x - goal_direction * 16.0, 0.0, 1.8);
+    for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+        player.position = Vec3::new(0.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.home[0].position = Vec3::new(
+        goal_line_x - goal_direction * (PENALTY_AREA_DEPTH + 0.5),
+        0.0,
+        0.0,
+    );
+    game.ball.position = ball_position;
+    game.ball.velocity = Vec3::ZERO;
+
+    game.resolve_player_ball_collisions(Input::default());
+
+    assert_eq!(game.possession, Some(Possession { side, player_id: 0 }));
+    assert_eq!(game.goalkeeper_hand_control_ticks, Some(0));
+    assert_eq!(game.restart, None);
 }
 
 #[test]
