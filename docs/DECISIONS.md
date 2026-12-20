@@ -125,6 +125,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Keep the dead-ball countdown and staged possession, then wait for a fresh rising-edge `R` input before Home releases a throw-in, corner or goal kick; Away AI releases deterministically on its next step. Keep the half clock paused while a Home taker waits, and hash both pending release state and the input latch so replays remain deterministic. Use bounded direct ball-launch profiles aimed inward for throw-ins, into the central penalty area for corners, and away from the defending goal for goal kicks. The current authored animation is a short foot kick, so do not reuse it as a throw or goalkeeper set-piece clip. The headless smoke harness supplies the release input. This adds playable ball releases, not legal throw-in form, a referee sequence, controller mapping or dedicated goalkeeper/throw animations.
 
+### M5 Away AI corner targeting
+
+- For an Away AI corner, consider active teammates 6–36 m from the restart, within 2–22 m of the attacking goal line, and inside the penalty-area half-width (20.15 m). Score open space three times more heavily than goal-depth fit, with a modest distance-to-corner fit; predict the receiver 0.4 seconds ahead and break exact score ties by lower roster ID. Keep the 18 m/s horizontal and 6 m/s upward delivery. If there is no eligible receiver, retain the deterministic central fallback; Home corners remain user-aimed.
+- This is a deterministic first-pass receiver choice, not a full tactical set-piece routine, defender-screening model, dedicated corner animation or balance-calibrated utility score.
+
 ### M5 post-goal kickoff
 
 - Track the scoring side during the 60-tick goal pause, pause the half clock for that celebration, then run the existing kickoff setup/countdown for the team that conceded. Reset player positions from formation anchors and hash the pending kickoff side so the transition is deterministic in either half. This closes the goal-to-kickoff handoff only; stoppage time, celebration/replay flow and the rest of the referee rules remain open.

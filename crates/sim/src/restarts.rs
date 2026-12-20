@@ -78,13 +78,18 @@ impl Match {
                 )
             }
             RestartKind::Corner => {
-                let field_y = self.settings.field_width * 0.5;
-                let target = Vec3::new(
-                    restart.position.x - attack_sign * 10.0,
-                    (input.movement.y.clamp(-1.0, 1.0) * 8.0).clamp(-field_y + 0.5, field_y - 0.5),
-                    0.0,
-                );
-                let direction = (target - restart.position).normalize_or_zero();
+                let direction = if owner.side == Side::Away {
+                    self.away_corner_distribution_direction(owner, restart.position, attack_sign)
+                } else {
+                    let field_y = self.settings.field_width * 0.5;
+                    let target = Vec3::new(
+                        restart.position.x - attack_sign * 10.0,
+                        (input.movement.y.clamp(-1.0, 1.0) * 8.0)
+                            .clamp(-field_y + 0.5, field_y - 0.5),
+                        0.0,
+                    );
+                    (target - restart.position).normalize_or_zero()
+                };
                 (restart.position, direction, 18.0, 6.0)
             }
             RestartKind::GoalKick => {
@@ -131,6 +136,73 @@ impl Match {
         self.pending_pass = None;
         self.pending_restart = None;
         self.kick_controller.cancel_for_dead_ball(input);
+    }
+
+    fn away_corner_distribution_direction(
+        &self,
+        owner: super::Possession,
+        from: Vec3,
+        attack_sign: f32,
+    ) -> Vec3 {
+        let (team, opposition) = match owner.side {
+            Side::Home => (&self.home, &self.away),
+            Side::Away => (&self.away, &self.home),
+        };
+        let goal_line_x = attack_sign * self.settings.field_length * 0.5;
+        let receiver = team
+            .iter()
+            .filter(|player| player.id != owner.player_id && !player.sent_off)
+            .filter_map(|candidate| {
+                let planar = Vec3::new(
+                    candidate.position.x - from.x,
+                    candidate.position.y - from.y,
+                    0.0,
+                );
+                let distance = planar.length();
+                let goal_depth = (goal_line_x - candidate.position.x) * attack_sign;
+                if !(6.0..=36.0).contains(&distance)
+                    || !(2.0..=22.0).contains(&goal_depth)
+                    || !(0.0..=20.15).contains(&candidate.position.y.abs())
+                {
+                    return None;
+                }
+                let nearest_defender = opposition
+                    .iter()
+                    .filter(|player| !player.sent_off)
+                    .map(|player| {
+                        let delta = player.position - candidate.position;
+                        Vec3::new(delta.x, delta.y, 0.0).length()
+                    })
+                    .fold(20.0_f32, f32::min);
+                let space_fit = (nearest_defender / 12.0).clamp(0.0, 1.0);
+                let goal_fit = (1.0 - ((goal_depth - 9.0).abs() / 20.0)).clamp(0.0, 1.0);
+                let range_fit = (1.0 - ((distance - 20.0).abs() / 20.0)).clamp(0.0, 1.0);
+                Some((space_fit * 3.0 + goal_fit + range_fit * 0.5, candidate))
+            })
+            .max_by(|(score_a, player_a), (score_b, player_b)| {
+                score_a
+                    .total_cmp(score_b)
+                    .then_with(|| player_b.id.cmp(&player_a.id))
+            })
+            .map(|(_, player)| player);
+
+        let fallback_target = Vec3::new(from.x - attack_sign * 10.0, 0.0, 0.0);
+        let fallback = (fallback_target - from).normalize_or_zero();
+        let Some(receiver) = receiver else {
+            return fallback;
+        };
+        let predicted_target = receiver.position + receiver.velocity * 0.4;
+        let direction = Vec3::new(
+            predicted_target.x - from.x,
+            predicted_target.y - from.y,
+            0.0,
+        )
+        .normalize_or_zero();
+        if direction.length_squared() > 1.0e-6 {
+            direction
+        } else {
+            fallback
+        }
     }
 
     fn goal_kick_distribution_direction(

@@ -2504,6 +2504,101 @@ fn away_goal_kick_targets_open_forward_receiver_without_user_aim_input() {
 }
 
 #[test]
+fn away_ai_corner_targets_open_penalty_area_receiver_without_user_aim_input() {
+    let mut game = live_match(155, quick()).expect("valid settings");
+    let attack_sign = game.attacking_sign(Side::Away);
+    let field_x = game.settings.field_length * 0.5;
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(
+        attack_sign * (field_x - 0.5),
+        field_y - 0.5,
+        game.ball.radius,
+    );
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 0,
+    };
+    let blocked_receiver = Vec3::new(attack_sign * (field_x - 10.5), 16.0, 0.0);
+    let open_receiver = Vec3::new(attack_sign * (field_x - 10.5), 0.0, 0.0);
+    for player in &mut game.away {
+        player.position = Vec3::new(0.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    for player in &mut game.home {
+        player.position = Vec3::new(0.0, -30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[0].position = position;
+    game.away[1].position = blocked_receiver;
+    game.away[2].position = open_receiver;
+    game.home[0].position = blocked_receiver + Vec3::new(0.5, 0.5, 0.0);
+    game.ball.position = position;
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(owner);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::Corner,
+        awarded_to: Side::Away,
+        position,
+        ticks_remaining: 0,
+    });
+    let mut twin = game.clone();
+
+    game.step(Input::default()).expect("AI delivers the corner");
+    twin.step(Input {
+        movement: Vec3::Y,
+        ..Input::default()
+    })
+    .expect("AI ignores unrelated Home aim input");
+
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!(game.ball.velocity.x * attack_sign < 0.0);
+    assert!(game.ball.velocity.y < -15.0);
+    assert!(game.ball.velocity.z > 0.0);
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.possession.is_none());
+}
+
+#[test]
+fn away_ai_corner_falls_back_inward_when_no_receiver_is_eligible() {
+    let mut game = live_match(156, quick()).expect("valid settings");
+    let attack_sign = game.attacking_sign(Side::Away);
+    let field_x = game.settings.field_length * 0.5;
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(
+        attack_sign * (field_x - 0.5),
+        field_y - 0.5,
+        game.ball.radius,
+    );
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 0,
+    };
+    for player in &mut game.away {
+        player.position = Vec3::ZERO;
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[0].position = position;
+    game.ball.position = position;
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(owner);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::Corner,
+        awarded_to: Side::Away,
+        position,
+        ticks_remaining: 0,
+    });
+
+    game.step(Input::default())
+        .expect("AI takes the corner with the central fallback");
+
+    assert!(game.ball.velocity.x * attack_sign < 0.0);
+    assert!(game.ball.velocity.y < 0.0);
+    assert!(game.ball.velocity.z > 0.0);
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.possession.is_none());
+}
+
+#[test]
 fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
     let cases = [
         (true, Side::Home, RestartKind::GoalKick, Side::Away),
