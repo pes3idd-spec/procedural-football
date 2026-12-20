@@ -206,18 +206,18 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Start a deterministic fixed-step timer only when an active goalkeeper claims the ball through the explicit low- or high-ball catch path inside that goalkeeper's own penalty area. Ordinary foot possession does not start it. Allow exactly eight seconds; if `8.0 / fixed_dt` is effectively integral, tolerate floating-point division error when computing the last allowed step. At 120 Hz the offence occurs on the 961st step after the timer begins, not at exactly eight seconds.
 - If control continues beyond the limit, award a corner to the opposition at the nearest corner to the goalkeeper's lateral position, using the current defended end so halftime switching is respected. Include the timer in `state_hash`; clear it on release, dead-ball/goal transitions, loss of active goalkeeper control, leaving the penalty area, or non-live phases.
-- This implements the bounded duration and restart outcomes in [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct) and uses the nearest-corner placement in [Law 17](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-17---the-corner-kick). The later HUD slice adds a numeric final-five-second cue; the referee's raised-hand signal, outside-area handling adjudication and catch/hand animation remain separate work.
+- This implements the bounded duration and restart outcomes in [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct) and uses the nearest-corner placement in [Law 17](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-17---the-corner-kick). At this historical stage, the HUD had a numeric final-five-second cue; the later static raised-hand symbol is recorded below. Outside-area handling adjudication and catch/hand animation remain separate work.
 
 ### M5 goalkeeper handling outside the penalty area
 
 - Adjudicate only represented low/high goalkeeper catch claims and an already active explicit hand-control timer. If the modeled catch is outside the keeper's own penalty area, or controlled handling leaves that area, award the opponents a direct free kick at the clamped ball/contact position.
 - Keep ordinary foot possession distinct from explicit hand-control candidacy; when a catch and foot-control candidate tie in distance, prefer foot possession. Regressions cover both defending sides/end directions, modeled catch routes, area-boundary exits, restart award/position and normal foot control.
-- This is limited to contacts represented by the current pickup paths. It is not general hand-contact detection or complete Law 12; the numeric final-five-second HUD countdown is recorded below, while the referee signal and catch/hand animation remain separate work.
+- This is limited to contacts represented by the current pickup paths. It is not general hand-contact detection or complete Law 12; the numeric final-five-second countdown and later static 2D raised-hand cue are documented below. A 3D/animated referee signal and catch/hand animation remain separate work.
 
 ### M5 goalkeeper hand-control countdown HUD
 
 - Reuse the existing fixed-step timer rather than creating additional match state. Show a numeric countdown only when `0 < 8 seconds - elapsed <= 5 seconds`; round positive remaining time up to the next integer and hide the display outside that window. This makes the count available through the same deterministic timer and leaves `state_hash` unchanged.
-- Render the static label `KEEPER HAND CONTROL: N` in a top-centred HUD panel using predeclared strings, avoiding per-frame text allocation. This is a numeric visual cue, not the referee's Law 12 raised-hand signal, and does not add a referee model, keeper catch animation or hand IK.
+- At this earlier checkpoint, render the static label `KEEPER HAND CONTROL: N` in a top-centred HUD panel using predeclared strings, avoiding per-frame text allocation. The later M5 HUD follow-up adds a separate static raised-hand symbol; neither cue adds a referee model, keeper catch animation or hand IK.
 - Regressions cover the hidden and displayed timing boundaries, values 5 through 1, the 2.99/3.01-second transition around entry to the window, and invalid HUD values. Source: [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct).
 
 ### M5 direct throw-in goal handling
@@ -272,6 +272,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - For opening and second-half kickoffs, begin a separate own-goal marker when the taker makes the first recorded live touch. Suppress only a direct entry into that taker's own goal and let the existing goal-line classifier award the opponents a corner; a direct entry into the opponents' goal remains valid. Clear the marker after another player's recorded touch or a dead-ball/kickoff transition, and include it in `state_hash`.
 - Keep the direct-goal marker separate from `kickoff_taker`, which tracks the first touch for the distinct double-touch rule. This implements only the bounded Law 8 direct-goal outcome; unrecorded contacts remain outside the rule model. Source: [The FA, IFAB Laws 2026–27, Law 8 — The Start and Restart of Play](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-8---the-start-and-restart-of-play).
+
+### M5 goalkeeper raised-hand warning presentation
+
+- Show a static 2D hand/forearm icon and the `REFEREE ARM UP` label beside the existing goalkeeper hand-control countdown only while the timer displays 1–5 seconds. Build both from procedural HUD geometry/pixel glyphs and reuse the current timer; add no referee simulation state or per-frame text formatting.
+- The user-visible cue represents the raised-hand warning described by [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct), but remain explicit that it is not a 3D referee, animated arm, complete referee flow, or visual-acceptance evidence. This keeps the bounded HUD slice testable without implying the broader referee and animation requirements are complete.
 
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
