@@ -208,6 +208,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - If control continues beyond the limit, award a corner to the opposition at the nearest corner to the goalkeeper's lateral position, using the current defended end so halftime switching is respected. Include the timer in `state_hash`; clear it on release, dead-ball/goal transitions, loss of active goalkeeper control, leaving the penalty area, or non-live phases.
 - This implements the bounded duration and restart outcomes in [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct) and uses the nearest-corner placement in [Law 17](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-17---the-corner-kick). It does not show the required visible countdown during the final five seconds, adjudicate goalkeeper handling outside the penalty area, or provide catch animation/hand IK; those remain open M5 work.
 
+### M5 goalkeeper handling outside the penalty area
+
+- Adjudicate only represented low/high goalkeeper catch claims and an already active explicit hand-control timer. If the modeled catch is outside the keeper's own penalty area, or controlled handling leaves that area, award the opponents a direct free kick at the clamped ball/contact position.
+- Keep ordinary foot possession distinct from explicit hand-control candidacy; when a catch and foot-control candidate tie in distance, prefer foot possession. Regressions cover both defending sides/end directions, modeled catch routes, area-boundary exits, restart award/position and normal foot control.
+- This is limited to contacts represented by the current pickup paths. It is not general hand-contact detection or complete Law 12; the visible final-five-second countdown and catch/hand animation remain separate work.
+
 ### M5 direct throw-in goal handling
 
 - While the released throw-in's tracked no-other-player-touch restriction is active, skip goal registration. Reuse the existing goal-line restart classifier: direct entry into the opponent's goal becomes a goal kick, while direct entry into the thrower's own goal becomes a corner. A recorded touch by another player clears the restriction, after which ordinary goal scoring applies.
