@@ -4720,6 +4720,104 @@ fn away_ai_corner_falls_back_inward_when_no_receiver_is_eligible() {
 }
 
 #[test]
+fn away_ai_throw_in_targets_the_open_receiver_without_home_aim_input() {
+    let mut game = live_match(157, quick()).expect("valid settings");
+    let attack_sign = game.attacking_sign(Side::Away);
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(0.0, field_y, game.ball.radius);
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 0,
+    };
+    let blocked_receiver = Vec3::new(attack_sign * 12.0, field_y - 6.0, 0.0);
+    let open_receiver = Vec3::new(attack_sign * 5.0, field_y - 8.0, 0.0);
+    for player in &mut game.away {
+        player.position = Vec3::ZERO;
+        player.velocity = Vec3::ZERO;
+    }
+    for player in &mut game.home {
+        player.position = Vec3::new(0.0, -field_y + 2.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[0].position = Vec3::new(position.x - attack_sign * 0.58, position.y, 0.0);
+    game.away[1].position = blocked_receiver;
+    game.away[2].position = open_receiver;
+    game.home[0].position = blocked_receiver + Vec3::new(0.5, 0.0, 0.0);
+    game.ball.position = position;
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(owner);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::ThrowIn,
+        awarded_to: Side::Away,
+        position,
+        ticks_remaining: 0,
+    });
+    let mut twin = game.clone();
+
+    game.step(Input::default())
+        .expect("AI delivers the throw-in toward the open receiver");
+    twin.step(Input {
+        movement: Vec3::Y,
+        ..Input::default()
+    })
+    .expect("AI ignores unrelated Home aim input");
+
+    let expected_direction = Vec3::new(
+        open_receiver.x - position.x,
+        open_receiver.y - position.y,
+        0.0,
+    )
+    .normalize();
+    let actual_direction = Vec3::new(game.ball.velocity.x, game.ball.velocity.y, 0.0).normalize();
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert!((actual_direction - expected_direction).length() < 0.001);
+    assert!(game.ball.velocity.x * attack_sign > 0.0);
+    assert!(game.ball.velocity.y < 0.0);
+    assert!(
+        (Vec3::new(game.ball.velocity.x, game.ball.velocity.y, 0.0).length() - 9.0).abs() < 0.001
+    );
+    assert!((game.ball.velocity.z - 5.5).abs() < 0.001);
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.possession.is_none());
+}
+
+#[test]
+fn away_ai_throw_in_uses_inward_fallback_when_no_receiver_is_eligible() {
+    let mut game = live_match(158, quick()).expect("valid settings");
+    let attack_sign = game.attacking_sign(Side::Away);
+    let field_y = game.settings.field_width * 0.5;
+    let position = Vec3::new(0.0, field_y, game.ball.radius);
+    let owner = Possession {
+        side: Side::Away,
+        player_id: 0,
+    };
+    for player in &mut game.away {
+        player.position = Vec3::ZERO;
+        player.velocity = Vec3::ZERO;
+    }
+    game.away[0].position = Vec3::new(position.x - attack_sign * 0.58, position.y, 0.0);
+    game.ball.position = position;
+    game.ball.velocity = Vec3::ZERO;
+    game.possession = Some(owner);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::ThrowIn,
+        awarded_to: Side::Away,
+        position,
+        ticks_remaining: 0,
+    });
+
+    game.step(Input::default())
+        .expect("AI uses a deterministic inward fallback");
+
+    let expected_direction = Vec3::new(attack_sign * 0.45, -1.0, 0.0).normalize();
+    let actual_direction = Vec3::new(game.ball.velocity.x, game.ball.velocity.y, 0.0).normalize();
+    assert!((actual_direction - expected_direction).length() < 0.001);
+    assert!(game.ball.velocity.y < 0.0);
+    assert_eq!(game.last_touch, Some(owner));
+    assert!(game.possession.is_none());
+}
+
+#[test]
 fn no_goal_goal_line_exits_are_classified_by_last_touch_in_both_directions() {
     let cases = [
         (true, Side::Home, RestartKind::GoalKick, Side::Away),

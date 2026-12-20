@@ -140,6 +140,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - For an Away AI corner, consider active teammates 6–36 m from the restart, within 2–22 m of the attacking goal line, and inside the penalty-area half-width (20.15 m). Score open space three times more heavily than goal-depth fit, with a modest distance-to-corner fit; predict the receiver 0.4 seconds ahead and break exact score ties by lower roster ID. Keep the 18 m/s horizontal and 6 m/s upward delivery. If there is no eligible receiver, retain the deterministic central fallback; Home corners remain user-aimed.
 - This is a deterministic first-pass receiver choice, not a full tactical set-piece routine, defender-screening model, dedicated corner animation or balance-calibrated utility score.
 
+### M5 Away AI throw-in distribution
+
+- For an Away AI throw-in, consider active teammates 4–18 m from the restart and at least 1.5 m inside the field. Score receiver space three times more heavily than fit around a preferred 10 m range, add a small forward-progress factor, predict the receiver 0.4 seconds ahead and break score ties by lower roster ID. Preserve the existing 1.95 m release height and 9 m/s horizontal plus 5.5 m/s upward launch; if no receiver qualifies, aim by the existing inward-forward fallback. Home throw-ins retain their existing direction.
+- This selects only a deterministic launch direction; it does not adjust speed to guarantee arrival, adjudicate tactical pressure or complete the throw-in, referee or animation systems.
+
 ### M5 post-goal kickoff
 
 - Track the scoring side during the 60-tick goal pause, pause the half clock for that celebration, then run the existing kickoff setup/countdown for the team that conceded. Reset player positions from formation anchors and hash the pending kickoff side so the transition is deterministic in either half. This closes the goal-to-kickoff handoff only; stoppage time, celebration/replay flow and the rest of the referee rules remain open.
