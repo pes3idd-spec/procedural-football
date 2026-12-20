@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(all(windows, feature = "hide-console"), windows_subsystem = "windows")]
 
+mod referee_signal;
+
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -9,6 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use audio::{AudioEngine, Sound};
 use glam::{Vec2, Vec3};
+use referee_signal::draw_referee_raised_hand_signal;
 use render::{FlyCamera, FrameScene, PlayerFrame, Renderer, SurfaceError};
 use serde::{Deserialize, Serialize};
 use sim::{Input, Match, MatchPhase, Settings, Side};
@@ -721,18 +724,23 @@ impl GameApp {
         if let Some(label) = goalkeeper_hand_control_countdown_label(
             self.match_state.goalkeeper_hand_control_countdown_seconds(),
         ) {
-            let panel_w = 270.0;
-            let panel_x = (w - panel_w) * 0.5;
+            let panel_w = 380.0;
+            let panel_x = ((w - panel_w) * 0.5).max(8.0);
             let panel_y = 62.0;
             self.canvas
                 .rect(panel_x, panel_y, panel_w, 42.0, [0.48, 0.10, 0.035, 0.94]);
-            let text_width = label.len() as f32 * 6.0;
             self.canvas.text(
-                panel_x + (panel_w - text_width) * 0.5,
+                panel_x + 12.0,
                 panel_y + 14.0,
                 1.0,
                 label,
                 [1.0, 0.96, 0.88, 1.0],
+            );
+            let signal_width = "REFEREE ARM UP".len() as f32 * 6.0;
+            draw_referee_raised_hand_signal(
+                &mut self.canvas,
+                panel_x + panel_w - signal_width - 34.0,
+                panel_y + 6.0,
             );
         }
         if self.viewer_mode {
