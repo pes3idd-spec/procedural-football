@@ -16,6 +16,10 @@ const AI_CHASE_DISTANCE: f32 = 22.0;
 const AI_SPRINT_DISTANCE: f32 = 2.0;
 const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
 const AI_PRIMARY_CHASE_RANGE: f32 = 19.0;
+const AI_DEFENSIVE_MARK_BACK_LINE_DEPTH: f32 = 0.31;
+const AI_DEFENSIVE_MARK_THREAT_RANGE: f32 = 18.0;
+const AI_DEFENSIVE_MARK_MAX_DISTANCE: f32 = 24.0;
+const AI_DEFENSIVE_MARK_GOAL_SIDE_OFFSET: f32 = 1.5;
 const AI_PASS_PRESSURE_DISTANCE: f32 = 5.5;
 const AI_LOW_STAMINA_PASS_THRESHOLD: f32 = 0.30;
 const AI_CLEAR_PRESSURE_DISTANCE: f32 = 3.0;
@@ -230,19 +234,65 @@ impl Match {
                     away_attack_sign,
                 )
             });
-        for (team_side, team, attack_sign) in [
-            (Side::Home, &mut self.home, home_attack_sign),
-            (Side::Away, &mut self.away, away_attack_sign),
+        let home_primary_chaser = ai_primary_chaser(
+            &self.home,
+            ball_pos,
+            possession.is_some_and(|owner| owner.side == Side::Home),
+            Some(controlled),
+        );
+        let away_primary_chaser = ai_primary_chaser(
+            &self.away,
+            ball_pos,
+            possession.is_some_and(|owner| owner.side == Side::Away),
+            None,
+        );
+        let shadowing_allowed =
+            self.restart.is_none() && self.pending_restart.is_none() && self.goal_pause == 0;
+        let home_defensive_shadow = possession
+            .filter(|owner| shadowing_allowed && owner.side == Side::Away && owner.player_id != 0)
+            .and_then(|owner| {
+                ai_defensive_shadow_assignment(
+                    &self.home,
+                    &self.away,
+                    ball_pos,
+                    owner.player_id,
+                    [home_primary_chaser, Some(controlled)],
+                    home_attack_sign,
+                    length,
+                )
+            });
+        let away_defensive_shadow = possession
+            .filter(|owner| shadowing_allowed && owner.side == Side::Home && owner.player_id != 0)
+            .and_then(|owner| {
+                ai_defensive_shadow_assignment(
+                    &self.away,
+                    &self.home,
+                    ball_pos,
+                    owner.player_id,
+                    [away_primary_chaser, None],
+                    away_attack_sign,
+                    length,
+                )
+            });
+        for (team_side, team, attack_sign, primary_chaser, defensive_shadow) in [
+            (
+                Side::Home,
+                &mut self.home,
+                home_attack_sign,
+                home_primary_chaser,
+                home_defensive_shadow,
+            ),
+            (
+                Side::Away,
+                &mut self.away,
+                away_attack_sign,
+                away_primary_chaser,
+                away_defensive_shadow,
+            ),
         ] {
             let team_ball_carrier = possession
                 .filter(|owner| owner.side == team_side)
                 .map(|owner| owner.player_id);
-            let primary_chaser = ai_primary_chaser(
-                team,
-                ball_pos,
-                possession.is_some_and(|owner| owner.side == team_side),
-                (team_side == Side::Home).then_some(controlled),
-            );
             for player in team.iter_mut() {
                 if player.sent_off {
                     player.velocity = Vec3::ZERO;
@@ -286,7 +336,12 @@ impl Match {
                         };
                         let support_target =
                             ai_target(player, ball_pos, length, attack_sign, pursues_ball);
-                        if !pursues_ball
+                        let defensive_shadow_target = defensive_shadow
+                            .filter(|(defender_id, _)| *defender_id == player.id)
+                            .map(|(_, target)| target);
+                        if let Some(target) = defensive_shadow_target {
+                            target
+                        } else if !pursues_ball
                             && (off_ball_runner == Some(player.id)
                                 || secondary_runner == Some(player.id))
                         {
@@ -746,6 +801,56 @@ pub(super) fn ai_primary_chaser(
                 .then_with(|| id_a.cmp(id_b))
         })
         .map(|(_, player_id)| player_id)
+}
+
+pub(super) fn ai_defensive_shadow_assignment(
+    defending_team: &[Player],
+    attacking_team: &[Player],
+    ball: Vec3,
+    carrier_id: usize,
+    excluded_players: [Option<usize>; 2],
+    attack_sign: f32,
+    field_length: f32,
+) -> Option<(usize, Vec3)> {
+    let ball_ground = Vec3::new(ball.x, ball.y, 0.0);
+    let threat_range_squared = AI_DEFENSIVE_MARK_THREAT_RANGE * AI_DEFENSIVE_MARK_THREAT_RANGE;
+    let threat = attacking_team
+        .iter()
+        .filter(|player| player.id != 0 && player.id != carrier_id && !player.sent_off)
+        .filter(|player| (player.position - ball_ground).length_squared() <= threat_range_squared)
+        .max_by(|left, right| {
+            (left.position.x * -attack_sign)
+                .total_cmp(&(right.position.x * -attack_sign))
+                .then_with(|| right.id.cmp(&left.id))
+        })?;
+
+    let half_length = field_length * 0.5;
+    let back_line_limit = -AI_DEFENSIVE_MARK_BACK_LINE_DEPTH * half_length;
+    let max_marker_distance_squared =
+        AI_DEFENSIVE_MARK_MAX_DISTANCE * AI_DEFENSIVE_MARK_MAX_DISTANCE;
+    let defender = defending_team
+        .iter()
+        .filter(|player| {
+            player.id != 0
+                && !player.sent_off
+                && !player.human_controlled
+                && !excluded_players.contains(&Some(player.id))
+                && player.home_position.x * attack_sign <= back_line_limit
+        })
+        .filter_map(|player| {
+            let distance_squared = (player.position - threat.position).length_squared();
+            (distance_squared <= max_marker_distance_squared)
+                .then_some((distance_squared, player.id))
+        })
+        .min_by(|(distance_a, id_a), (distance_b, id_b)| {
+            distance_a
+                .total_cmp(distance_b)
+                .then_with(|| id_a.cmp(id_b))
+        })?;
+
+    let target_x = (threat.position.x - attack_sign * AI_DEFENSIVE_MARK_GOAL_SIDE_OFFSET)
+        .clamp(-half_length + 0.5, half_length - 0.5);
+    Some((defender.1, Vec3::new(target_x, threat.position.y, 0.0)))
 }
 
 pub(super) fn ai_target(

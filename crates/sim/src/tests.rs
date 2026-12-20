@@ -3474,6 +3474,267 @@ fn ai_primary_chaser_respects_team_possession_and_human_control() {
     );
 }
 
+fn prepare_shadow_players(
+    defending: &mut [Player],
+    attacking: &mut [Player],
+    ball: Vec3,
+    attack_sign: f32,
+) {
+    let ball_ground = Vec3::new(ball.x, ball.y, 0.0);
+    for player in defending.iter_mut() {
+        player.home_position.x = -attack_sign * 30.0;
+        player.position = Vec3::new(attack_sign * 35.0, 20.0, 0.0);
+        player.sent_off = false;
+    }
+    for player in attacking.iter_mut() {
+        player.position = Vec3::new(attack_sign * 35.0, -20.0, 0.0);
+        player.sent_off = false;
+    }
+    defending[1].position = ball_ground;
+    defending[2].position = Vec3::new(-attack_sign * 8.5, 4.0, 0.0);
+    attacking[7].position = Vec3::new(attack_sign * 2.0, -4.0, 0.0);
+    attacking[8].position = Vec3::new(-attack_sign * 3.0, 4.0, 0.0);
+    attacking[10].position = ball_ground;
+}
+
+fn shadow_assignment_fixture(
+    game: &Match,
+    attack_sign: f32,
+    ball: Vec3,
+) -> (Vec<Player>, Vec<Player>) {
+    let mut defending = game.home.clone();
+    let mut attacking = game.away.clone();
+    prepare_shadow_players(&mut defending, &mut attacking, ball, attack_sign);
+    (defending, attacking)
+}
+
+#[test]
+fn ai_defensive_shadow_tracks_advanced_threat_and_mirrors_goal_side_for_both_sides() {
+    let game = live_match(151, quick()).expect("valid settings");
+    let ball = Vec3::new(0.0, 0.0, game.ball.radius);
+    for attack_sign in [1.0, -1.0] {
+        let (mut defending, mut attacking) = shadow_assignment_fixture(&game, attack_sign, ball);
+        let threat = attacking[8].position;
+        attacking[0].position = threat;
+        defending[0].position = Vec3::new(-attack_sign * 4.5, 4.0, 0.0);
+
+        let assignment = gameplay::ai_defensive_shadow_assignment(
+            &defending,
+            &attacking,
+            ball,
+            attacking[10].id,
+            [Some(defending[1].id), None],
+            attack_sign,
+            game.settings.field_length,
+        );
+
+        assert_eq!(
+            assignment,
+            Some((defending[2].id, Vec3::new(-attack_sign * 4.5, 4.0, 0.0),)),
+            "attack_sign={attack_sign}"
+        );
+    }
+}
+
+#[test]
+fn ai_defensive_shadow_uses_stable_ties_and_excludes_chaser_human_keeper_and_dismissed_players() {
+    let game = live_match(152, quick()).expect("valid settings");
+    let ball = Vec3::new(0.0, 0.0, game.ball.radius);
+    let (mut defending, mut attacking) = shadow_assignment_fixture(&game, 1.0, ball);
+    attacking[7].position = Vec3::new(-5.0, 2.0, 0.0);
+    attacking[8].position = Vec3::new(-5.0, -2.0, 0.0);
+    defending[0].position = Vec3::new(-6.5, 2.0, 0.0);
+    for player in &mut defending[1..5] {
+        player.position = Vec3::new(-6.5, 2.0, 0.0);
+    }
+
+    let stable_tie = gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    );
+    assert_eq!(
+        stable_tie,
+        Some((defending[1].id, Vec3::new(-6.5, 2.0, 0.0)))
+    );
+
+    defending[2].human_controlled = true;
+    defending[3].sent_off = true;
+    let exclusions = gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [Some(defending[1].id), Some(defending[2].id)],
+        1.0,
+        game.settings.field_length,
+    );
+    assert_eq!(
+        exclusions,
+        Some((defending[4].id, Vec3::new(-6.5, 2.0, 0.0)))
+    );
+
+    defending[4].sent_off = true;
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [Some(defending[1].id), Some(defending[2].id)],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_none());
+
+    defending[4].sent_off = false;
+    attacking[7].sent_off = true;
+    attacking[8].sent_off = true;
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [Some(defending[1].id), Some(defending[2].id)],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_none());
+}
+
+#[test]
+fn ai_defensive_shadow_enforces_ranges_role_depth_and_field_clamp() {
+    let game = live_match(153, quick()).expect("valid settings");
+    let ball = Vec3::new(0.0, 0.0, game.ball.radius);
+    let (mut defending, mut attacking) = shadow_assignment_fixture(&game, 1.0, ball);
+    attacking[7].position = Vec3::new(35.0, -20.0, 0.0);
+    attacking[8].position = Vec3::new(-18.0, 0.0, 0.0);
+    defending[1].position = Vec3::new(-19.5, 0.0, 0.0);
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_some());
+
+    attacking[8].position.x = -18.01;
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_none());
+
+    attacking[8].position = Vec3::new(-5.0, 0.0, 0.0);
+    defending[1].position = Vec3::new(19.0, 0.0, 0.0);
+    defending[2].position = Vec3::new(35.0, 20.0, 0.0);
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_some());
+    defending[1].position.x = 19.01;
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_none());
+
+    let back_line_limit = -0.31 * game.settings.field_length * 0.5;
+    for player in &mut defending {
+        player.home_position.x = back_line_limit + 0.01;
+    }
+    defending[1].position = Vec3::new(-6.5, 0.0, 0.0);
+    assert!(gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    )
+    .is_none());
+
+    for player in &mut defending {
+        player.home_position.x = -30.0;
+    }
+    let half_length = game.settings.field_length * 0.5;
+    let edge = -half_length + 0.5;
+    let edge_ball = Vec3::new(edge, 0.0, game.ball.radius);
+    attacking[10].position = Vec3::new(edge, 0.0, 0.0);
+    attacking[8].position = Vec3::new(edge, 0.0, 0.0);
+    defending[1].position = Vec3::new(edge, 0.0, 0.0);
+    let (_, target) = gameplay::ai_defensive_shadow_assignment(
+        &defending,
+        &attacking,
+        edge_ball,
+        attacking[10].id,
+        [None, None],
+        1.0,
+        game.settings.field_length,
+    )
+    .expect("eligible marker and edge threat");
+    assert_eq!(target.x, edge);
+}
+
+#[test]
+fn update_players_moves_one_shadow_marker_in_open_play_but_not_during_goal_pause() {
+    for defending_side in [Side::Home, Side::Away] {
+        let mut game = live_match(154, quick()).expect("valid settings");
+        let attack_sign = game.attacking_sign(defending_side);
+        let ball = game.ball.position;
+        if defending_side == Side::Home {
+            prepare_shadow_players(&mut game.home, &mut game.away, ball, attack_sign);
+        } else {
+            prepare_shadow_players(&mut game.away, &mut game.home, ball, attack_sign);
+        }
+        game.possession = Some(Possession {
+            side: defending_side.opponent(),
+            player_id: 10,
+        });
+        let mut paused = game.clone();
+        paused.goal_pause = 1;
+
+        game.update_players(Input::default());
+        paused.update_players(Input::default());
+
+        let open_play_marker_velocity = if defending_side == Side::Home {
+            game.home[2].velocity.x
+        } else {
+            game.away[2].velocity.x
+        };
+        let paused_marker_velocity = if defending_side == Side::Home {
+            paused.home[2].velocity.x
+        } else {
+            paused.away[2].velocity.x
+        };
+        assert!(open_play_marker_velocity * attack_sign > 0.0);
+        assert!(paused_marker_velocity * attack_sign < 0.0);
+    }
+}
+
 #[test]
 fn ai_off_ball_runner_selects_most_advanced_active_forward() {
     let mut game = live_match(139, quick()).expect("valid settings");
