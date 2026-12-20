@@ -8,6 +8,10 @@ const FREE_KICK_WALL_DISTANCE: f32 = 9.15;
 const FREE_KICK_WALL_SPACING: f32 = 1.1;
 const THROW_IN_RELEASE_HEIGHT: f32 = 1.95;
 const GOAL_KICK_OPPONENT_CLEARANCE: f32 = 0.5;
+const CORNER_ARC_RADIUS: f32 = 1.0;
+const CORNER_OPPONENT_CLEARANCE: f32 = 9.15;
+pub(super) const CORNER_OPPONENT_MIN_FLAGPOST_DISTANCE: f32 =
+    CORNER_ARC_RADIUS + CORNER_OPPONENT_CLEARANCE;
 
 impl Match {
     pub(super) fn stage_direct_free_kick_wall(&mut self, awarded_to: Side, position: Vec3) {
@@ -66,6 +70,34 @@ impl Match {
                 player.position.x = staging_x;
                 player.velocity = Vec3::ZERO;
             }
+        }
+    }
+
+    pub(super) fn stage_corner_opponents_outside_arc(&mut self, awarded_to: Side, position: Vec3) {
+        let corner = Vec3::new(position.x, position.y, 0.0);
+        let minimum_distance_squared = CORNER_OPPONENT_MIN_FLAGPOST_DISTANCE.powi(2);
+        let opponents = if awarded_to == Side::Home {
+            &mut self.away
+        } else {
+            &mut self.home
+        };
+        for player in opponents.iter_mut().filter(|player| !player.sent_off) {
+            let offset = Vec3::new(
+                player.position.x - corner.x,
+                player.position.y - corner.y,
+                0.0,
+            );
+            if offset.length_squared() >= minimum_distance_squared {
+                continue;
+            }
+            let inward = if offset.length_squared() > 1.0e-6 {
+                offset.normalize()
+            } else {
+                Vec3::new(-corner.x.signum(), -corner.y.signum(), 0.0).normalize()
+            };
+            let staged = corner + inward * CORNER_OPPONENT_MIN_FLAGPOST_DISTANCE;
+            player.position = Vec3::new(staged.x, staged.y, 0.0);
+            player.velocity = Vec3::ZERO;
         }
     }
 

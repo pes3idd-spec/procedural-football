@@ -1284,6 +1284,210 @@ fn goal_kick_stages_active_opponents_outside_penalty_area_for_both_sides_and_end
 }
 
 #[test]
+fn corner_stages_active_opponents_outside_arc_at_all_corners_and_end_states() {
+    let minimum_distance = super::restarts::CORNER_OPPONENT_MIN_FLAGPOST_DISTANCE;
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            for (x_index, x_sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                for (y_index, y_sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+                    let seed =
+                        1430 + (side_index * 8 + end_index * 4 + x_index * 2 + y_index) as u64;
+                    let mut game = live_match(seed, quick()).expect("valid settings");
+                    game.switched_ends = switched_ends;
+                    let field_x = game.settings.field_length * 0.5;
+                    let field_y = game.settings.field_width * 0.5;
+                    let corner = Vec3::new(x_sign * field_x, y_sign * field_y, 0.0);
+                    let restart_position = Vec3::new(corner.x, corner.y, game.ball.radius);
+                    let opponent_side = awarded_to.opponent();
+                    let inward = Vec3::new(-x_sign, -y_sign, 0.0).normalize();
+                    let opponents = if opponent_side == Side::Home {
+                        &mut game.home
+                    } else {
+                        &mut game.away
+                    };
+                    for player in opponents.iter_mut().filter(|player| player.id != 10) {
+                        let initial_distance = if player.id == 2 {
+                            0.0
+                        } else if player.id == 1 {
+                            minimum_distance - 0.01
+                        } else {
+                            1.0 + player.id as f32 * 0.1
+                        };
+                        player.position = corner + inward * initial_distance;
+                        player.velocity = Vec3::splat(1.0);
+                    }
+                    let sent_off_position = corner + inward;
+                    let sent_off = opponents
+                        .iter_mut()
+                        .find(|player| player.id == 3)
+                        .expect("opponent outfield player exists");
+                    sent_off.sent_off = true;
+                    sent_off.position = sent_off_position;
+                    let far_position = Vec3::ZERO;
+                    let far_opponent = opponents
+                        .iter_mut()
+                        .find(|player| player.id == 10)
+                        .expect("far opponent exists");
+                    far_opponent.position = far_position;
+                    far_opponent.velocity = Vec3::new(0.5, 0.25, 0.0);
+                    let far_velocity = far_opponent.velocity;
+
+                    let awarded_team_before = if awarded_to == Side::Home {
+                        &game.home
+                    } else {
+                        &game.away
+                    }
+                    .iter()
+                    .map(|player| (player.id, player.position, player.velocity))
+                    .collect::<Vec<_>>();
+
+                    game.start_dead_ball_restart(
+                        RestartKind::Corner,
+                        awarded_to,
+                        restart_position,
+                        Input::default(),
+                    );
+
+                    let opponents = if opponent_side == Side::Home {
+                        &game.home
+                    } else {
+                        &game.away
+                    };
+                    for player in opponents.iter().filter(|player| !player.sent_off) {
+                        let offset = Vec3::new(
+                            player.position.x - corner.x,
+                            player.position.y - corner.y,
+                            0.0,
+                        );
+                        assert!(
+                            offset.length() + 1.0e-4 >= minimum_distance,
+                            "active opponent {} remained within the corner-arc clearance",
+                            player.id
+                        );
+                    }
+                    let staged_near_limit = opponents
+                        .iter()
+                        .find(|player| player.id == 1)
+                        .expect("opponent outfield player exists")
+                        .position
+                        .distance(corner);
+                    assert!((staged_near_limit - minimum_distance).abs() < 1.0e-4);
+                    assert_eq!(
+                        opponents
+                            .iter()
+                            .find(|player| player.id == 3)
+                            .expect("sent-off opponent exists")
+                            .position,
+                        sent_off_position
+                    );
+                    let far_opponent = opponents
+                        .iter()
+                        .find(|player| player.id == 10)
+                        .expect("far opponent exists");
+                    assert_eq!(far_opponent.position, far_position);
+                    assert_eq!(far_opponent.velocity, far_velocity);
+                    let awarded_team_after = if awarded_to == Side::Home {
+                        &game.home
+                    } else {
+                        &game.away
+                    }
+                    .iter()
+                    .map(|player| (player.id, player.position, player.velocity))
+                    .collect::<Vec<_>>();
+                    assert_eq!(awarded_team_after, awarded_team_before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn corner_restages_opponents_after_movement_throughout_countdown() {
+    let minimum_distance = super::restarts::CORNER_OPPONENT_MIN_FLAGPOST_DISTANCE;
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1450 + (side_index * 2 + end_index) as u64;
+            let mut game = live_match(seed, quick()).expect("valid settings");
+            game.switched_ends = switched_ends;
+            let field_x = game.settings.field_length * 0.5;
+            let field_y = game.settings.field_width * 0.5;
+            let x_sign = if switched_ends { -1.0 } else { 1.0 };
+            let y_sign = if awarded_to == Side::Home { 1.0 } else { -1.0 };
+            let corner = Vec3::new(x_sign * field_x, y_sign * field_y, 0.0);
+            let restart_position = Vec3::new(corner.x, corner.y, game.ball.radius);
+            game.start_dead_ball_restart(
+                RestartKind::Corner,
+                awarded_to,
+                restart_position,
+                Input::default(),
+            );
+            let opponent_side = awarded_to.opponent();
+            let inward = Vec3::new(-x_sign, -y_sign, 0.0).normalize();
+            let sent_off_position = corner + inward;
+            let opponents = if opponent_side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            let entrant = opponents
+                .iter_mut()
+                .find(|player| player.id == 1)
+                .expect("opponent outfield player exists");
+            entrant.position = corner + inward * 1.0;
+            entrant.velocity = Vec3::ZERO;
+            let sent_off = opponents
+                .iter_mut()
+                .find(|player| player.id == 3)
+                .expect("opponent outfield player exists");
+            sent_off.sent_off = true;
+            sent_off.position = sent_off_position;
+            let mut twin = game.clone();
+
+            for _ in 0..60 {
+                game.step(Input::default())
+                    .expect("advance corner countdown");
+                twin.step(Input::default())
+                    .expect("repeat corner countdown");
+
+                let opponents = if opponent_side == Side::Home {
+                    &game.home
+                } else {
+                    &game.away
+                };
+                for player in opponents.iter().filter(|player| !player.sent_off) {
+                    let offset = Vec3::new(
+                        player.position.x - corner.x,
+                        player.position.y - corner.y,
+                        0.0,
+                    );
+                    assert!(
+                        offset.length() + 1.0e-4 >= minimum_distance,
+                        "active opponent {} re-entered corner clearance during countdown",
+                        player.id
+                    );
+                }
+                assert_eq!(
+                    opponents
+                        .iter()
+                        .find(|player| player.id == 3)
+                        .expect("sent-off opponent exists")
+                        .position,
+                    sent_off_position
+                );
+                assert_eq!(game.state_hash(), twin.state_hash());
+            }
+            assert!(game.restart.is_none());
+            assert_eq!(
+                game.pending_restart
+                    .expect("corner is awaiting release")
+                    .kind,
+                RestartKind::Corner
+            );
+        }
+    }
+}
+
+#[test]
 fn goal_kick_restages_opponents_outside_penalty_area_during_countdown() {
     for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
         for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
