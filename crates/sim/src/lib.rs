@@ -5,6 +5,7 @@
 //! movement, and a bounded three-dimensional ball model. It has no engine runtime.
 
 use glam::Vec3;
+mod free_kick_clearance;
 mod gameplay;
 mod net;
 mod physics;
@@ -699,6 +700,9 @@ impl Match {
         ) {
             self.stage_free_kick_opponents_outside_distance(awarded_to, position);
         }
+        if kind == RestartKind::DirectFreeKick {
+            self.stage_direct_free_kick_attackers_clear_of_wall(awarded_to);
+        }
         self.kick_controller.cancel_for_dead_ball(input);
     }
 
@@ -964,6 +968,9 @@ impl Match {
                         restart.awarded_to,
                         restart.position,
                     );
+                }
+                if restart.kind == RestartKind::DirectFreeKick {
+                    self.stage_direct_free_kick_attackers_clear_of_wall(restart.awarded_to);
                 }
             }
             if restart_finished {

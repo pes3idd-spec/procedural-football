@@ -5536,6 +5536,132 @@ fn restart_taker_and_kickoff_taker_restrictions_participate_in_state_hash() {
 }
 
 #[test]
+fn direct_free_kick_keeps_attackers_one_meter_from_wall_through_countdown() {
+    for awarded_to in [Side::Home, Side::Away] {
+        for switched_ends in [false, true] {
+            let mut game = live_match(2303, quick()).expect("valid settings");
+            game.switched_ends = switched_ends;
+            let restart_position = Vec3::new(-6.0, 4.0, game.ball.radius);
+            let nominal_wall_center = Vec3::new(
+                restart_position.x + game.attacking_sign(awarded_to) * 9.15,
+                restart_position.y,
+                0.0,
+            );
+            let attackers = if awarded_to == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            for player in attackers.iter_mut() {
+                player.position = nominal_wall_center;
+                player.velocity = Vec3::ZERO;
+            }
+            let defenders = if awarded_to == Side::Home {
+                &mut game.away
+            } else {
+                &mut game.home
+            };
+            for player in defenders.iter_mut() {
+                player.position = restart_position;
+                player.velocity = Vec3::ZERO;
+            }
+
+            let mut twin = game.clone();
+            game.start_dead_ball_restart(
+                RestartKind::DirectFreeKick,
+                awarded_to,
+                restart_position,
+                Input::default(),
+            );
+            twin.start_dead_ball_restart(
+                RestartKind::DirectFreeKick,
+                awarded_to,
+                restart_position,
+                Input::default(),
+            );
+            assert_eq!(game.state_hash(), twin.state_hash());
+
+            let wall = staged_direct_free_kick_wall(&game, awarded_to);
+            let attackers = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            for player in attackers.iter().filter(|player| !player.sent_off) {
+                let distance = planar_distance_to_wall(player.position, wall);
+                assert!(
+                    distance >= 1.0 - 1.0e-3,
+                    "initial wall distance {distance}, side {awarded_to:?}, switched {switched_ends}"
+                );
+            }
+            assert!(attackers
+                .iter()
+                .any(|player| { player.position.distance_squared(nominal_wall_center) > 0.25 }));
+
+            let violation = (wall[0] + wall[1]) * 0.5;
+            let attacker = if awarded_to == Side::Home {
+                game.home.iter_mut().find(|player| !player.sent_off)
+            } else {
+                game.away.iter_mut().find(|player| !player.sent_off)
+            }
+            .expect("active attacker");
+            attacker.position = violation;
+            attacker.velocity = Vec3::ZERO;
+            twin = game.clone();
+            game.step(Input::default())
+                .expect("re-enforce attacker-to-wall distance during countdown");
+            twin.step(Input::default())
+                .expect("replay deterministic wall-clearance placement");
+            assert_eq!(game.state_hash(), twin.state_hash());
+
+            let wall = staged_direct_free_kick_wall(&game, awarded_to);
+            let attackers = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            for player in attackers.iter().filter(|player| !player.sent_off) {
+                let distance = planar_distance_to_wall(player.position, wall);
+                assert!(
+                    distance >= 1.0 - 1.0e-3,
+                    "countdown wall distance {distance}, side {awarded_to:?}, switched {switched_ends}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_free_kick_does_not_stage_attackers_away_without_three_active_wall_players() {
+    let mut game = live_match(2304, quick()).expect("valid settings");
+    let restart_position = Vec3::new(-6.0, 4.0, game.ball.radius);
+    let nominal_wall_center = Vec3::new(restart_position.x + 9.15, restart_position.y, 0.0);
+    for player in &mut game.home {
+        player.position = nominal_wall_center;
+        player.velocity = Vec3::ZERO;
+    }
+    for player in &mut game.away {
+        player.position = restart_position;
+        player.velocity = Vec3::ZERO;
+        if player.id == 1 {
+            player.sent_off = true;
+        }
+    }
+
+    game.start_dead_ball_restart(
+        RestartKind::DirectFreeKick,
+        Side::Home,
+        restart_position,
+        Input::default(),
+    );
+
+    assert!(game
+        .home
+        .iter()
+        .all(|player| { player.position.distance_squared(nominal_wall_center) <= 1.0e-6 }));
+}
+
+#[test]
 fn free_kick_opponents_are_kept_at_least_9_15m_away_through_countdown() {
     for kind in [RestartKind::DirectFreeKick, RestartKind::IndirectFreeKick] {
         for awarded_to in [Side::Home, Side::Away] {
@@ -5664,4 +5790,38 @@ fn free_kick_inside_opponents_penalty_area_stages_them_outside_it() {
             }
         }
     }
+}
+
+fn staged_direct_free_kick_wall(game: &Match, awarded_to: Side) -> [Vec3; 3] {
+    let defenders = if awarded_to == Side::Home {
+        &game.away
+    } else {
+        &game.home
+    };
+    std::array::from_fn(|index| {
+        defenders
+            .iter()
+            .find(|player| player.id == index + 1)
+            .expect("staged wall player")
+            .position
+    })
+}
+
+fn planar_distance_to_wall(point: Vec3, wall: [Vec3; 3]) -> f32 {
+    planar_point_to_segment_distance(point, wall[0], wall[1])
+        .min(planar_point_to_segment_distance(point, wall[1], wall[2]))
+}
+
+fn planar_point_to_segment_distance(point: Vec3, start: Vec3, end: Vec3) -> f32 {
+    let segment = Vec3::new(end.x - start.x, end.y - start.y, 0.0);
+    let segment_length_squared = segment.length_squared();
+    let projection = if segment_length_squared > 1.0e-6 {
+        let offset = Vec3::new(point.x - start.x, point.y - start.y, 0.0);
+        (offset.dot(segment) / segment_length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let closest = start + segment * projection;
+    let offset = Vec3::new(point.x - closest.x, point.y - closest.y, 0.0);
+    offset.length()
 }

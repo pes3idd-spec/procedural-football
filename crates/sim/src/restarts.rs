@@ -421,3 +421,26 @@ impl Match {
         }
     }
 }
+
+fn planar_distance_squared(first: Vec3, second: Vec3) -> f32 {
+    let offset = Vec3::new(first.x - second.x, first.y - second.y, 0.0);
+    offset.length_squared()
+}
+
+fn planar_distance_squared_to_segment(point: Vec3, start: Vec3, end: Vec3) -> f32 {
+    let segment = Vec3::new(end.x - start.x, end.y - start.y, 0.0);
+    let segment_length_squared = segment.length_squared();
+    let projection = if segment_length_squared > 1.0e-6 {
+        let offset = Vec3::new(point.x - start.x, point.y - start.y, 0.0);
+        (offset.dot(segment) / segment_length_squared).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let closest = start + segment * projection;
+    planar_distance_squared(point, closest)
+}
+
+pub(super) fn planar_distance_squared_to_wall(point: Vec3, wall: [Vec3; 3]) -> f32 {
+    planar_distance_squared_to_segment(point, wall[0], wall[1])
+        .min(planar_distance_squared_to_segment(point, wall[1], wall[2]))
+}
