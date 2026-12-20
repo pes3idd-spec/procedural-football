@@ -54,6 +54,7 @@ enum MatchEventToast {
     AwayYellow,
     HomeRed,
     AwayRed,
+    PenaltyAwarded,
     HomeFoul,
     AwayFoul,
     HomeOffside,
@@ -66,6 +67,7 @@ struct MatchEventTotals {
     away_yellow: u32,
     home_red: u32,
     away_red: u32,
+    penalties: u32,
     home_fouls: u32,
     away_fouls: u32,
     home_offsides: u32,
@@ -79,6 +81,7 @@ impl MatchEventTotals {
             away_yellow: game.stats.away_yellow_cards,
             home_red: game.stats.home_red_cards,
             away_red: game.stats.away_red_cards,
+            penalties: game.stats.penalties,
             home_fouls: game.stats.home_fouls,
             away_fouls: game.stats.away_fouls,
             home_offsides: game.stats.home_offsides,
@@ -99,6 +102,8 @@ fn match_event_toast_event(
         Some(MatchEventToast::HomeYellow)
     } else if current.away_yellow > previous.away_yellow {
         Some(MatchEventToast::AwayYellow)
+    } else if current.penalties > previous.penalties {
+        Some(MatchEventToast::PenaltyAwarded)
     } else if current.home_offsides > previous.home_offsides {
         Some(MatchEventToast::HomeOffside)
     } else if current.away_offsides > previous.away_offsides {
@@ -119,6 +124,7 @@ impl MatchEventToast {
             Self::AwayYellow => "AWAY YELLOW CARD",
             Self::HomeRed => "HOME RED CARD",
             Self::AwayRed => "AWAY RED CARD",
+            Self::PenaltyAwarded => "PENALTY AWARDED",
             Self::HomeFoul => "HOME FOUL",
             Self::AwayFoul => "AWAY FOUL",
             Self::HomeOffside => "HOME OFFSIDE",
@@ -130,6 +136,7 @@ impl MatchEventToast {
         match self {
             Self::HomeRed | Self::AwayRed => [0.30, 0.035, 0.025, 0.94],
             Self::HomeYellow | Self::AwayYellow => [0.20, 0.14, 0.025, 0.94],
+            Self::PenaltyAwarded => [0.22, 0.10, 0.025, 0.94],
             Self::HomeFoul | Self::AwayFoul => [0.07, 0.12, 0.20, 0.94],
             Self::HomeOffside | Self::AwayOffside => [0.22, 0.10, 0.025, 0.94],
         }
@@ -139,6 +146,7 @@ impl MatchEventToast {
         match self {
             Self::HomeRed | Self::AwayRed => [1.0, 0.90, 0.88, 1.0],
             Self::HomeYellow | Self::AwayYellow => [1.0, 0.87, 0.25, 1.0],
+            Self::PenaltyAwarded => [1.0, 0.72, 0.35, 1.0],
             Self::HomeFoul | Self::AwayFoul => [0.88, 0.92, 1.0, 1.0],
             Self::HomeOffside | Self::AwayOffside => [1.0, 0.72, 0.35, 1.0],
         }
@@ -1099,6 +1107,19 @@ mod tests {
             match_event_toast_event(none, away_yellow),
             Some(MatchEventToast::AwayYellow)
         );
+
+        let mut penalty = none;
+        penalty.penalties = 1;
+        assert_eq!(
+            match_event_toast_event(none, penalty),
+            Some(MatchEventToast::PenaltyAwarded)
+        );
+        penalty.away_fouls = 1;
+        assert_eq!(
+            match_event_toast_event(none, penalty),
+            Some(MatchEventToast::PenaltyAwarded)
+        );
+        assert_eq!(MatchEventToast::PenaltyAwarded.label(), "PENALTY AWARDED");
 
         let mut home_foul = none;
         home_foul.home_fouls = 1;
