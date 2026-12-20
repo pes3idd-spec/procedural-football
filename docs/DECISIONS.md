@@ -100,7 +100,7 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 ### M5 Away AI penalty targeting
 
 - For an Away AI penalty, aim at a point on the goal plane one quarter of the full goal width from center, on the lateral side opposite active Home goalkeeper ID 0. A centered or unavailable goalkeeper deterministically selects positive world Y. Preserve the existing 27 m/s horizontal and 1.5 m/s upward launch; human-controlled Home penalties continue to use the player's lateral movement input.
-- This is a narrow deterministic placement rule using only the goalkeeper's current lateral coordinate. The at-least-0.5 m margin from post centers and centered-keeper tie-break are initial choices; there is no keeper anticipation/reaction or reach model, shooter-stat adjustment, or trajectory optimization.
+- This is a narrow deterministic placement rule using only the goalkeeper's current lateral coordinate. The at-least-0.5 m margin from post centers and centered-keeper tie-break are initial choices. Keeper response is a separate fixed-delay shared simulation path and does not inform the target choice; shooter-stat adjustment and trajectory optimization are absent.
 
 ### M5 goalkeeper loose-ball rush
 
@@ -188,7 +188,7 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 ### M5 penalty restart slice
 
 - For an implemented close missed Home slide or standing tackle against an Away carrier, call a foul and award an in-box penalty when the ball is in the carrier's penalty area. Place it on the center axis 11 m from the goal line for the current attacking direction, so halftime end switches reverse the mark correctly. Count penalty awards and include both restart kind and count in deterministic state hashing.
-- Reuse the 60-tick dead-ball countdown and awarded-side possession. Do not stage a direct-free-kick wall; release the ball using the existing Home fresh-`R` or Away automatic path with a bounded 27 m/s horizontal and 1.5 m/s vertical profile. This is a playable, deterministic restart, not a calibrated shot or referee/keeper animation; other-player encroachment staging and penalty-specific keeper saves are not included.
+- Reuse the 60-tick dead-ball countdown and awarded-side possession. Do not stage a direct-free-kick wall; release the ball using the existing Home fresh-`R` or Away automatic path with a bounded 27 m/s horizontal and 1.5 m/s vertical profile. This is a playable, deterministic restart, not a calibrated shot or referee/keeper animation. A later slice adds only a shared delayed simulation response for the defending keeper; penalty-specific keeper animation/IK, calibration and other-player encroachment staging remain outside this decision.
 - Foul coverage remains restricted to close missed Home standing/slide tackles against Away carriers. Other foul types, Away AI tackles, broader advantage coverage beyond the bounded window below, cards, dismissals and stoppage time remain separate M5 gaps.
 
 ### M5 bounded missed-tackle advantage
