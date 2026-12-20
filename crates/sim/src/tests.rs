@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    referees::{PENALTY_AREA_DEPTH, PENALTY_AREA_HALF_WIDTH},
+    *,
+};
 
 fn quick() -> Settings {
     Settings {
@@ -1175,6 +1178,163 @@ fn goal_kick_own_goal_is_allowed_after_another_player_touches() {
             assert_eq!(game.goal_pause, 60);
             assert_eq!(game.pending_kickoff, Some(side));
             assert!(game.restart.is_none());
+        }
+    }
+}
+
+#[test]
+fn goal_kick_stages_active_opponents_outside_penalty_area_for_both_sides_and_ends() {
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1410 + (side_index * 2 + end_index) as u64;
+            let mut game = live_match(seed, quick()).expect("valid settings");
+            game.switched_ends = switched_ends;
+            let goal_direction = -game.attacking_sign(awarded_to);
+            let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+            let inside_x = goal_line_x - goal_direction * (PENALTY_AREA_DEPTH * 0.5);
+            let staging_x = goal_line_x - goal_direction * (PENALTY_AREA_DEPTH + 0.5);
+            let opponent_side = awarded_to.opponent();
+            let opponents = if opponent_side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            for player in opponents
+                .iter_mut()
+                .filter(|player| (1..=10).contains(&player.id))
+            {
+                player.position = Vec3::new(inside_x, (player.id as f32 - 5.0) * 1.5, 0.0);
+                player.velocity = Vec3::ZERO;
+            }
+            let sent_off_position = Vec3::new(inside_x, 0.0, 0.0);
+            let sent_off = opponents
+                .iter_mut()
+                .find(|player| player.id == 3)
+                .expect("opponent outfield player exists");
+            sent_off.sent_off = true;
+            sent_off.position = sent_off_position;
+
+            let defender_position = Vec3::new(inside_x, 10.0, 0.0);
+            let defending_team = if awarded_to == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            defending_team
+                .iter_mut()
+                .find(|player| player.id == 1)
+                .expect("defending outfield player exists")
+                .position = defender_position;
+
+            let restart_position =
+                Vec3::new(goal_line_x - goal_direction * 5.5, 0.0, game.ball.radius);
+            game.start_dead_ball_restart(
+                RestartKind::GoalKick,
+                awarded_to,
+                restart_position,
+                Input::default(),
+            );
+
+            let opponents = if opponent_side == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            for player in opponents.iter().filter(|player| !player.sent_off) {
+                let depth = (goal_line_x - player.position.x) * goal_direction;
+                assert!(
+                    !(0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                        || player.position.y.abs() > PENALTY_AREA_HALF_WIDTH,
+                    "active opponent {} remained inside the penalty area",
+                    player.id
+                );
+            }
+            assert_eq!(
+                opponents
+                    .iter()
+                    .find(|player| player.id == 1)
+                    .expect("opponent outfield player exists")
+                    .position
+                    .x,
+                staging_x
+            );
+            assert_eq!(
+                opponents
+                    .iter()
+                    .find(|player| player.id == 3)
+                    .expect("sent-off opponent exists")
+                    .position,
+                sent_off_position
+            );
+            let defending_team = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            assert_eq!(
+                defending_team
+                    .iter()
+                    .find(|player| player.id == 1)
+                    .expect("defending outfield player exists")
+                    .position,
+                defender_position
+            );
+        }
+    }
+}
+
+#[test]
+fn goal_kick_restages_opponents_outside_penalty_area_during_countdown() {
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (end_index, switched_ends) in [false, true].into_iter().enumerate() {
+            let seed = 1420 + (side_index * 2 + end_index) as u64;
+            let mut game = live_match(seed, quick()).expect("valid settings");
+            game.switched_ends = switched_ends;
+            let goal_direction = -game.attacking_sign(awarded_to);
+            let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+            let inside_x = goal_line_x - goal_direction * (PENALTY_AREA_DEPTH * 0.5);
+            let restart_position =
+                Vec3::new(goal_line_x - goal_direction * 5.5, 0.0, game.ball.radius);
+            game.start_dead_ball_restart(
+                RestartKind::GoalKick,
+                awarded_to,
+                restart_position,
+                Input::default(),
+            );
+            let opponent_side = awarded_to.opponent();
+            let opponents = if opponent_side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            let entrant = opponents
+                .iter_mut()
+                .find(|player| player.id == 1)
+                .expect("opponent outfield player exists");
+            entrant.position = Vec3::new(inside_x, 0.0, 0.0);
+            entrant.velocity = Vec3::ZERO;
+            let mut twin = game.clone();
+
+            game.step(Input::default())
+                .expect("advance goal-kick countdown");
+            twin.step(Input::default())
+                .expect("repeat goal-kick countdown");
+
+            let opponents = if opponent_side == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            for player in opponents.iter().filter(|player| !player.sent_off) {
+                let depth = (goal_line_x - player.position.x) * goal_direction;
+                assert!(
+                    !(0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                        || player.position.y.abs() > PENALTY_AREA_HALF_WIDTH,
+                    "active opponent {} re-entered the penalty area during countdown",
+                    player.id
+                );
+            }
+            assert_eq!(game.state_hash(), twin.state_hash());
         }
     }
 }

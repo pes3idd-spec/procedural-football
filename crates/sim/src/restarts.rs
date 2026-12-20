@@ -1,11 +1,13 @@
 //! Deterministic release profiles for awarded set pieces.
 
+use super::referees::{PENALTY_AREA_DEPTH, PENALTY_AREA_HALF_WIDTH};
 use super::{Input, Match, RestartKind, RestartState, Side};
 use glam::Vec3;
 
 const FREE_KICK_WALL_DISTANCE: f32 = 9.15;
 const FREE_KICK_WALL_SPACING: f32 = 1.1;
 const THROW_IN_RELEASE_HEIGHT: f32 = 1.95;
+const GOAL_KICK_OPPONENT_CLEARANCE: f32 = 0.5;
 
 impl Match {
     pub(super) fn stage_direct_free_kick_wall(&mut self, awarded_to: Side, position: Vec3) {
@@ -41,6 +43,27 @@ impl Match {
                     continue;
                 }
                 player.position = wall_position;
+                player.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
+    pub(super) fn stage_goal_kick_opponents_outside_penalty_area(&mut self, awarded_to: Side) {
+        let goal_direction = -self.attacking_sign(awarded_to);
+        let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+        let staging_x =
+            goal_line_x - goal_direction * (PENALTY_AREA_DEPTH + GOAL_KICK_OPPONENT_CLEARANCE);
+        let opponents = if awarded_to == Side::Home {
+            &mut self.away
+        } else {
+            &mut self.home
+        };
+        for player in opponents.iter_mut().filter(|player| !player.sent_off) {
+            let depth = (goal_line_x - player.position.x) * goal_direction;
+            if (0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                && player.position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+            {
+                player.position.x = staging_x;
                 player.velocity = Vec3::ZERO;
             }
         }
