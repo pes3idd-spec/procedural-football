@@ -5246,7 +5246,7 @@ fn away_ai_standing_tackle_wins_cleanly_and_breaks_distance_ties_by_id() {
 }
 
 #[test]
-fn away_ai_sliding_tackle_wins_cleanly_beyond_standing_reach() {
+fn away_ai_sliding_tackle_wins_cleanly_and_breaks_distance_ties_by_id() {
     let mut game = live_match(2125, quick()).expect("valid settings");
     let ball_radius = game.ball.radius;
     stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(-0.65, 0.0, ball_radius));
@@ -5255,14 +5255,56 @@ fn away_ai_sliding_tackle_wins_cleanly_beyond_standing_reach() {
         player_id: 4,
     };
     game.away[4].position = Vec3::new(-1.35, 0.0, 0.0);
+    game.away[6].position = Vec3::new(1.35, 0.0, 0.0);
+    let mut twin = game.clone();
 
     assert!(game.resolve_away_ai_tackle(Input::default()));
+    assert!(twin.resolve_away_ai_tackle(Input::default()));
 
     assert_eq!(game.possession, Some(tackler));
     assert_eq!(game.last_touch, Some(tackler));
     assert_eq!(game.stats.away_fouls, 0);
     assert_eq!(game.stats.away_yellow_cards, 0);
     assert!(game.restart.is_none());
+    assert_eq!(game.state_hash(), twin.state_hash());
+}
+
+#[test]
+fn away_ai_tackle_thresholds_separate_standing_and_sliding_ranges() {
+    for (seed, defender_x, ball_x, expected_foul) in [
+        (2130, 1.2_f32, 0.05_f32, false),
+        (2131, 1.2001_f32, 0.05_f32, true),
+        (2132, 1.6_f32, 0.75_f32, false),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let ball_radius = game.ball.radius;
+        stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(ball_x, 0.0, ball_radius));
+        game.away[4].position = Vec3::new(defender_x, 0.0, 0.0);
+        let tackler = Possession {
+            side: Side::Away,
+            player_id: 4,
+        };
+
+        assert!(
+            game.resolve_away_ai_tackle(Input::default()),
+            "no tackle at carrier distance {defender_x} m"
+        );
+        assert_eq!(
+            game.stats.away_fouls > 0,
+            expected_foul,
+            "wrong tackle type at carrier distance {defender_x} m"
+        );
+        if expected_foul {
+            assert_eq!(game.stats.away_yellow_cards, 1);
+            assert_eq!(
+                game.restart.expect("missed slide restart").kind,
+                RestartKind::DirectFreeKick
+            );
+        } else {
+            assert_eq!(game.possession, Some(tackler));
+            assert!(game.restart.is_none());
+        }
+    }
 }
 
 #[test]
