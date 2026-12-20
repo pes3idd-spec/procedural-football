@@ -351,6 +351,11 @@ The Windows workflows pin the official `actions/checkout` and `actions/upload-ar
 - During a penalty restart, place the active defending goalkeeper on the defended goal-line plane and keep its lateral center within the existing 0.5 m post-clearance margin. Reapply the placement after player steering throughout the setup countdown; preserve the staged position while Home waits for the fresh release input. Use no additional match state, and allow normal movement again after the kick is released.
 - This deterministic projection covers only the goalkeeper's pre-kick line position. It does not model foot-level contact with the line, facing direction, encroachment by other players, a penalty-specific save model, or a keeper animation/IK; those remain open M5 work.
 
+### M5 goal-kick opponent contact before play
+
+- Reuse the live player/ball contact radius (`PLAYER_BALL_COLLISION_RADIUS = 0.42 m`) for this Law 16 check. While a goal kick is still pending release, if a non-dismissed opponent remains inside the awarded side's penalty area and is within the combined ball/player contact radius of the stationary ball, retake the goal kick for the same side from the same spot using the existing restart countdown. Add no new match state; after release, opponent contact remains an ordinary live touch.
+- Cover both awarded sides and switched ends, repeat-retake prevention, teammate/goalkeeper contact, a distant opponent inside the area, deterministic state hashes, and the live touch after release. The 2026–27 law also covers an opponent challenging without recorded contact and exempts an opponent who had no time to leave; neither case is modeled. Sources: [IFAB Law 16 — The Goal Kick](https://www.theifab.com/laws/latest/the-goal-kick/) and [The FA, IFAB Laws 2026–27, Law 16](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-16---the-goal-kick).
+
 ### M5 penalty-award HUD notice
 
 - Detect the already-counted penalty event by comparing `MatchStats.penalties` across fixed steps, then reuse the existing 3.2-second referee-toast and whistle path. Give the static `PENALTY AWARDED` event priority after red/yellow cards and before offside and generic foul, so the more specific penalty notice wins over a same-step generic foul.
