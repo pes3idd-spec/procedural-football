@@ -97,6 +97,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - During live play, let an AI goalkeeper target the ball's ground projection only when no player controls it, no restart or pending restart exists, and no goal pause is active. The ball must be in the goalkeeper's penalty area (16.5 m depth, 20.15 m half-width), at or below 0.72 m, and moving at 8 m/s or less; existing AI acceleration, pace and stamina handling still determine the approach.
 - Otherwise retain the existing goal-line positioning and crossing prediction. This is a bounded movement behavior, not a catch, dive, save-quality model, keeper distribution choice, penalty-specific behavior, or keeper animation/IK. The thresholds are deterministic first-pass values, not calibrated tuning.
 
+### M5 goalkeeper low-ball pickup
+
+- Let an active goalkeeper claim a free ball only within its own penalty area, at or below 0.72 m, no faster than 4 m/s, and within 1.25 m. Compare this candidate with ordinary player control by distance and stable side/player ID; the closest eligible player wins, so a nearby outfielder is not displaced by a keeper claim.
+- Route the claim through the existing possession/live-touch path so last touch, offside, pass completion and restart double-touch rules remain shared. Skip claims during restarts, goal pauses and after the match. This is a deterministic low-ball possession pickup without a glove/catch animation, dive, high-ball handling, reaction delay or general distribution utility; thresholds are initial choices, not calibrated.
+
 ### M5 primary defensive chaser
 
 - During movement updates, assign at most one primary pursuer per defending team: the nearest eligible outfielder within a strict 19 m planar radius of the ball's ground projection. Exclude the goalkeeper, sent-off players, and the Home human-controlled player; resolve equal distances by stable roster ID. If the team has possession, assign no defensive pursuer. Keep the AI ball carrier on its existing target toward the attacking goal so separating the defensive chase role does not make an attacking carrier return to its formation anchor.
