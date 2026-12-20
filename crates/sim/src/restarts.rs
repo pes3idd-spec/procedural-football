@@ -133,6 +133,8 @@ impl Match {
         self.restart_taker_since_step = Some(self.steps);
         self.throw_in_handling_restriction =
             (restart.kind == RestartKind::ThrowIn).then_some(owner);
+        self.indirect_free_kick_goal_restriction =
+            (restart.kind == RestartKind::IndirectFreeKick).then_some(owner);
         self.kickoff_taker = None;
         self.possession = None;
         self.pending_pass = None;

@@ -237,8 +237,10 @@ impl Match {
     }
 
     pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
-        // A throw-in cannot score directly; the restriction clears on another player's touch.
-        if self.throw_in_handling_restriction.is_some() {
+        // Direct goals are invalid from throw-ins and indirect free kicks until another recorded touch.
+        if self.throw_in_handling_restriction.is_some()
+            || self.indirect_free_kick_goal_restriction.is_some()
+        {
             return;
         }
         let field_x = self.settings.field_length * 0.5;
