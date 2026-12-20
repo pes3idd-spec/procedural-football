@@ -2369,6 +2369,69 @@ fn opponent_control_cancels_offside_candidates_without_a_whistle() {
 }
 
 #[test]
+fn non_controlling_opponent_deflection_preserves_offside_candidate_for_rebound() {
+    for (seed, attacking_side, switched_ends) in [
+        (1070, Side::Home, false),
+        (1071, Side::Away, false),
+        (1072, Side::Home, true),
+        (1073, Side::Away, true),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        game.switched_ends = switched_ends;
+        let receiver = stage_pass_for_offside(&mut game, attacking_side, 12.0, 10.0);
+        let pass_candidates = game.offside_candidates;
+        assert_ne!(pass_candidates[attacking_side.index()], 0);
+
+        let deflector = Possession {
+            side: attacking_side.opponent(),
+            player_id: 2,
+        };
+        let deflector_position = if deflector.side == Side::Home {
+            game.home[deflector.player_id].position
+        } else {
+            game.away[deflector.player_id].position
+        };
+        game.ball.position = deflector_position + Vec3::new(0.4, 0.0, game.ball.radius);
+        game.ball.velocity = Vec3::X * (-game.attacking_sign(attacking_side) * 20.0);
+        let mut twin = game.clone();
+
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert_eq!(game.possession, None);
+        assert!(game.restart.is_none());
+        assert_eq!(game.last_touch, Some(deflector));
+        assert_eq!(game.offside_candidates, pass_candidates);
+        assert_eq!(game.stats.home_offsides, 0);
+        assert_eq!(game.stats.away_offsides, 0);
+
+        set_ball_for_receiver(&mut game, receiver);
+        set_ball_for_receiver(&mut twin, receiver);
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(game.state_hash(), twin.state_hash());
+        let restart = game
+            .restart
+            .expect("the rebounding offside player is penalized");
+        assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+        assert_eq!(restart.awarded_to, attacking_side.opponent());
+        assert_eq!(game.offside_candidates, [0; 2]);
+        match attacking_side {
+            Side::Home => {
+                assert_eq!(game.stats.home_offsides, 1);
+                assert_eq!(game.stats.away_offsides, 0);
+            }
+            Side::Away => {
+                assert_eq!(game.stats.away_offsides, 1);
+                assert_eq!(game.stats.home_offsides, 0);
+            }
+        }
+    }
+}
+
+#[test]
 fn offside_uses_switched_attacking_direction_and_can_be_disabled() {
     for (seed, side, switched_ends) in [
         (1065, Side::Home, false),

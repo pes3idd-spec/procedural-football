@@ -194,7 +194,8 @@ impl Match {
                     self.call_offside(touch, player_position, input);
                     return;
                 }
-                self.offside_candidates = [0; 2];
+                // A non-controlling body contact is modeled as a deflection,
+                // so the original pass-time offside window remains active.
                 self.ball.position = player_position + normal * minimum;
                 let inward = self.ball.velocity.dot(normal);
                 if inward < 0.0 {

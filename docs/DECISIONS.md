@@ -396,3 +396,9 @@ Extend the existing single support run to allow one secondary runner from the re
 - Extend the existing deterministic goalkeeper dive-response path to penalty releases only: when a pending `Penalty` restart is released, arm the defending keeper with the same `ceil(0.18 / fixed_dt)` reaction delay used by ordinary `Shot` actions. Reuse the current on-target predictor, body/reach envelopes, contact impulse, touch accounting, save statistics, and deterministic state hashing; add no dependency or new persistent state. Keep the current Away penalty aim and Home manual aim and launch profiles unchanged. Do not arm the response for other restart types.
 - Test both defending sides and switched goal directions, exact reaction timing, an on-target save, off-target reset, state-hash determinism, unchanged penalty release/last-touch behavior, and that non-penalty restarts do not arm the response.
 - This is a simulation-only penalty response using existing approximations, not a visible dive or penalty animation, goalkeeper IK, calibrated save model, user-directed keeper control, complete Law 14/referee behavior, M5 completion, or downloaded-Windows acceptance.
+
+
+### M5 التسلل بعد الارتداد غير المسيطر
+
+- يُعامل تصادم لاعب بالكرة لا يمنح الاستحواذ كارتداد غير متعمد، لا كلعب متعمد يمحو مرشحي التسلل؛ لذا تُحفظ أقنعة المرشحين الملتقطة عند التمريرة حتى يلمس لاعب مؤهل الكرة أو يسيطر عليها لاعب آخر. يبقى استحواذ الخصم الفعلي عبر مسار التحكم القائم كافياً لإنهاء مرشحي التمريرة. لا تُضاف حالة أو dependency، ولا تُستنتج نية لعب من تصادم لا يمنح الاستحواذ.
+- تغطي الانحدارات الارتداد الجسدي قبل وصول الكرة إلى المرشح، ثم احتساب التسلل عند لعب المرشح للكرة، مع اتجاهي الهجوم وتبديل النهايات، وتُبقي اختبار استحواذ الخصم القائم لإثبات إلغاء المرشحين عند السيطرة المتعمدة. هذا تحسين محدود لقانون التسلل؛ لا يضيف كشف التداخل/إعاقة الخصم أو تصنيف اللعب المتعمد في المسارات الأخرى.
