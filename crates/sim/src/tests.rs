@@ -1950,6 +1950,138 @@ fn goalkeeper_claims_slow_ground_ball_inside_own_penalty_area_for_both_sides() {
 }
 
 #[test]
+fn goalkeeper_handling_uninterrupted_teammate_pass_awards_indirect_free_kick() {
+    for (seed, side, ball_height, passer_id) in [
+        (158, Side::Home, 0.11, 6),
+        (159, Side::Away, 0.11, 6),
+        (160, Side::Home, 1.8, 6),
+        (161, Side::Away, 1.8, 6),
+        (162, Side::Home, 1.8, 0),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -game.attacking_sign(side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let ball_position = Vec3::new(goal_line_x - goal_direction * 8.0, 0.0, ball_height);
+        for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+            player.position = Vec3::new(0.0, 30.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+        let keeper_team = if side == Side::Home {
+            &mut game.home
+        } else {
+            &mut game.away
+        };
+        keeper_team[0].position = Vec3::new(ball_position.x + goal_direction, 0.0, 0.0);
+        let keeper = Possession { side, player_id: 0 };
+        let passer = Possession {
+            side,
+            player_id: passer_id,
+        };
+        game.ball.position = ball_position;
+        game.ball.velocity = Vec3::ZERO;
+        game.last_touch = Some(passer);
+        game.pending_pass = Some(PassOrigin {
+            side,
+            player_id: passer_id,
+        });
+        let mut twin = game.clone();
+
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        let restart = game
+            .restart
+            .expect("illegal goalkeeper handling stops play");
+        assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+        assert_eq!(restart.awarded_to, side.opponent());
+        assert_eq!(restart.position.x, ball_position.x);
+        assert_eq!(restart.position.y, ball_position.y);
+        assert_eq!(game.possession, None);
+        assert_eq!(game.last_touch, Some(keeper));
+        assert!(game.pending_pass.is_none());
+        assert_eq!(game.stats.indirect_free_kicks, 1);
+        assert_eq!(game.stats.home_offsides + game.stats.away_offsides, 0);
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+
+    let mut opponent_pass = live_match(163, quick()).expect("valid settings");
+    let side = Side::Home;
+    let goal_direction = -opponent_pass.attacking_sign(side);
+    let goal_line_x = goal_direction * opponent_pass.settings.field_length * 0.5;
+    let ball_position = Vec3::new(goal_line_x - goal_direction * 8.0, 0.0, 1.8);
+    for player in opponent_pass
+        .home
+        .iter_mut()
+        .chain(opponent_pass.away.iter_mut())
+    {
+        player.position = Vec3::new(0.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    opponent_pass.home[0].position = Vec3::new(ball_position.x + goal_direction, 0.0, 0.0);
+    opponent_pass.ball.position = ball_position;
+    opponent_pass.ball.velocity = Vec3::ZERO;
+    opponent_pass.pending_pass = Some(PassOrigin {
+        side: Side::Away,
+        player_id: 6,
+    });
+
+    opponent_pass.resolve_player_ball_collisions(Input::default());
+
+    assert_eq!(
+        opponent_pass.possession,
+        Some(Possession { side, player_id: 0 })
+    );
+    assert_eq!(opponent_pass.restart, None);
+    assert_eq!(opponent_pass.stats.indirect_free_kicks, 0);
+}
+
+#[test]
+fn goalkeeper_can_claim_a_teammate_pass_after_an_intervening_player_touch() {
+    for (seed, deflector_side) in [(164, Side::Home), (165, Side::Away)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let keeper_side = Side::Home;
+        let goal_direction = -game.attacking_sign(keeper_side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let ball_position = Vec3::new(goal_line_x - goal_direction * 8.0, 0.0, 1.8);
+        for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+            player.position = Vec3::new(0.0, 30.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+        game.home[0].position = Vec3::new(ball_position.x + goal_direction, 0.0, 0.0);
+        game.ball.position = ball_position;
+        game.ball.velocity = Vec3::ZERO;
+        let passer = Possession {
+            side: keeper_side,
+            player_id: 6,
+        };
+        game.last_touch = Some(passer);
+        game.pending_pass = Some(PassOrigin {
+            side: keeper_side,
+            player_id: passer.player_id,
+        });
+        let deflector = Possession {
+            side: deflector_side,
+            player_id: 7,
+        };
+        assert!(!game.record_live_ball_touch(deflector, Input::default()));
+        assert_eq!(game.last_touch, Some(deflector));
+        assert!(game.pending_pass.is_some());
+
+        game.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(
+            game.possession,
+            Some(Possession {
+                side: keeper_side,
+                player_id: 0,
+            })
+        );
+        assert_eq!(game.restart, None);
+        assert_eq!(game.stats.indirect_free_kicks, 0);
+    }
+}
+
+#[test]
 fn goalkeeper_catches_reachable_high_ball_inside_own_area_for_both_sides() {
     for (seed, side) in [(154, Side::Home), (155, Side::Away)] {
         let mut game = live_match(seed, quick()).expect("valid settings");

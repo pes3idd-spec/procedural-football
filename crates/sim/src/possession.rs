@@ -248,6 +248,32 @@ impl Match {
     }
 
     fn set_possession(&mut self, owner: Possession, input: Input) {
+        if owner.player_id == 0
+            && self.pending_pass.is_some_and(|pass| {
+                pass.side == owner.side
+                    && self.last_touch
+                        == Some(Possession {
+                            side: pass.side,
+                            player_id: pass.player_id,
+                        })
+            })
+        {
+            self.last_touch = Some(owner);
+            let field_x = self.settings.field_length * 0.5;
+            let field_y = self.settings.field_width * 0.5;
+            let restart_position = Vec3::new(
+                self.ball.position.x.clamp(-field_x + 0.5, field_x - 0.5),
+                self.ball.position.y.clamp(-field_y + 0.5, field_y - 0.5),
+                self.ball.radius,
+            );
+            self.start_dead_ball_restart(
+                RestartKind::IndirectFreeKick,
+                owner.side.opponent(),
+                restart_position,
+                input,
+            );
+            return;
+        }
         if self.record_live_ball_touch(owner, input) {
             return;
         }

@@ -107,6 +107,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - For a live loose ball in the keeper's own penalty area, model a standing high-ball claim when the ball center is above 0.72 m and no higher than 2.1 m, total speed is at most 8 m/s, and planar distance to the keeper is at most 1.25 m. Exclude dismissed keepers and reuse the existing live-touch/possession path.
 - Treat this as a bounded deterministic possession rule, not a rendered glove catch: do not imply a catch animation, hand IK, dive, reaction model or distribution behavior. These first-pass bounds need future visual/gameplay balance validation.
 
+### M5 goalkeeper deliberate-pass handling
+
+- Use the existing pending-pass origin and last-touch record to recognize only represented `Pass` actions that have not had another tracked player touch. If a goalkeeper claims that ball and the pass came from its own side, award an indirect free kick to the opposition at the keeper's contact point through the existing dead-ball countdown. Apply this to the current low/high pickup paths; an opposing pass or a pass touched by another player remains legal for the keeper to claim.
+- This is a narrow deterministic back-pass proxy, not full Law 12: it does not classify deliberate non-pass kicks, accidental deflections, or the specific body part used, and it adds no whistle/keeper animation or hand IK.
+
 ### M5 primary defensive chaser
 
 - During movement updates, assign at most one primary pursuer per defending team: the nearest eligible outfielder within a strict 19 m planar radius of the ball's ground projection. Exclude the goalkeeper, sent-off players, and the Home human-controlled player; resolve equal distances by stable roster ID. If the team has possession, assign no defensive pursuer. Keep the AI ball carrier on its existing target toward the attacking goal so separating the defensive chase role does not make an attacking carrier return to its formation anchor.
