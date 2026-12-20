@@ -16,6 +16,10 @@ const GOALKEEPER_HIGH_CATCH_MAX_BALL_SPEED: f32 = 8.0;
 const GOALKEEPER_HIGH_CATCH_MAX_BALL_HEIGHT: f32 = 2.1;
 const GOALKEEPER_HIGH_CATCH_PLANAR_RADIUS: f32 = 1.25;
 const GOALKEEPER_HAND_CONTROL_SECONDS: f64 = 8.0;
+const GOALKEEPER_DISTRIBUTION_DELAY_SECONDS: f32 = 0.5;
+const GOALKEEPER_HELD_BALL_HEIGHT: f32 = 1.6;
+const GOALKEEPER_DISTRIBUTION_HORIZONTAL_SPEED: f32 = 16.0;
+const GOALKEEPER_DISTRIBUTION_VERTICAL_SPEED: f32 = 4.5;
 
 impl Match {
     /// Returns the visible whole-second hand-control countdown during its final five seconds.
@@ -45,6 +49,12 @@ impl Match {
             self.goalkeeper_hand_control_ticks = None;
             return;
         };
+        if owner.player_id == 0 && self.goalkeeper_hand_control_ticks.is_some() {
+            self.ball.position = position + Vec3::Z * GOALKEEPER_HELD_BALL_HEIGHT;
+            self.ball.velocity = Vec3::ZERO;
+            self.ball.spin = Vec3::ZERO;
+            return;
+        }
         let planar_velocity = Vec3::new(velocity.x, velocity.y, 0.0);
         let direction = if planar_velocity.length_squared() > 0.04 {
             planar_velocity.normalize()
@@ -368,6 +378,30 @@ impl Match {
                 input,
             );
             return true;
+        }
+        let distribution_ticks =
+            (GOALKEEPER_DISTRIBUTION_DELAY_SECONDS / self.settings.fixed_dt).ceil() as u64;
+        let user_controls_home_keeper =
+            owner.side == Side::Home && self.controlled_player == owner.player_id;
+        if next_ticks >= distribution_ticks && !user_controls_home_keeper {
+            self.ball.position = keeper_position + Vec3::Z * GOALKEEPER_HELD_BALL_HEIGHT;
+            self.apply_kick(
+                owner.side,
+                owner.player_id,
+                super::gameplay::KickAction::Pass,
+                Input::default(),
+            );
+            if self
+                .pending_pass
+                .is_some_and(|pass| pass.side == owner.side && pass.player_id == owner.player_id)
+            {
+                let direction =
+                    Vec3::new(self.ball.velocity.x, self.ball.velocity.y, 0.0).normalize_or_zero();
+                self.ball.velocity = direction * GOALKEEPER_DISTRIBUTION_HORIZONTAL_SPEED
+                    + Vec3::Z * GOALKEEPER_DISTRIBUTION_VERTICAL_SPEED;
+                self.ball.spin = Vec3::ZERO;
+            }
+            return self.restart.is_some() || self.pending_restart.is_some();
         }
         self.goalkeeper_hand_control_ticks = Some(next_ticks);
         false

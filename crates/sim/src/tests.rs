@@ -3846,18 +3846,16 @@ fn goalkeeper_hand_control_clock_starts_only_on_explicit_low_and_high_catches() 
 
 #[test]
 fn goalkeeper_hand_control_expires_after_eight_seconds_at_the_nearest_corner() {
-    for (seed, side, switched_ends, y_sign) in [
-        (185, Side::Home, false, 1.0),
-        (186, Side::Home, false, -1.0),
-        (187, Side::Away, false, 1.0),
-        (188, Side::Away, false, -1.0),
-        (189, Side::Home, true, 1.0),
-        (190, Side::Home, true, -1.0),
-        (191, Side::Away, true, 1.0),
-        (192, Side::Away, true, -1.0),
+    for (seed, switched_ends, y_sign) in [
+        (185, false, 1.0),
+        (186, false, -1.0),
+        (189, true, 1.0),
+        (190, true, -1.0),
     ] {
         let mut game = live_match(seed, quick()).expect("valid settings");
         game.switched_ends = switched_ends;
+        game.controlled_player = 0;
+        let side = Side::Home;
         let owner = Possession { side, player_id: 0 };
         let goal_direction = -game.attacking_sign(side);
         let goal_line_x = goal_direction * game.settings.field_length * 0.5;
@@ -4000,7 +3998,7 @@ fn goalkeeper_catches_reachable_high_ball_inside_own_area_for_both_sides() {
         let expected = Possession { side, player_id: 0 };
         assert_eq!(game.possession, Some(expected));
         assert_eq!(game.last_touch, Some(expected));
-        assert_eq!(game.ball.position.z, game.ball.radius);
+        assert!((game.ball.position.z - 1.6).abs() < 1.0e-6);
         assert_eq!(game.state_hash(), twin.state_hash());
     }
 }
@@ -7759,6 +7757,212 @@ fn pending_direct_free_kick_with_modeled_wall(
 ) -> (Match, Possession, [Vec3; 3], Vec3) {
     let restart_position = Vec3::new(-6.0, 4.0, 0.0);
     pending_direct_free_kick_at_position(seed, awarded_to, switched_ends, restart_position)
+}
+
+fn stage_goalkeeper_distribution_catch(
+    game: &mut Match,
+    side: Side,
+    switched_ends: bool,
+    height: f32,
+) -> Possession {
+    game.switched_ends = switched_ends;
+    for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+        player.position = Vec3::new(0.0, 30.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    let attack_sign = game.attacking_sign(side);
+    let goal_line_x = -attack_sign * game.settings.field_length * 0.5;
+    let keeper_position = Vec3::new(goal_line_x + attack_sign, 0.0, 0.0);
+    let keeper_team = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    keeper_team[0].position = keeper_position;
+    game.ball.position = keeper_position + Vec3::new(attack_sign * 0.95, 0.0, height);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    game.possession = None;
+    game.last_touch = None;
+    game.pending_pass = None;
+
+    game.resolve_player_ball_collisions(Input::default());
+
+    let owner = Possession { side, player_id: 0 };
+    assert_eq!(game.possession, Some(owner));
+    assert_eq!(game.goalkeeper_hand_control_ticks, Some(0));
+    assert!((game.ball.position.z - 1.6).abs() < 1.0e-6);
+    owner
+}
+
+fn stage_goalkeeper_distribution_pass_options(
+    game: &mut Match,
+    side: Side,
+) -> (Possession, Possession) {
+    let attack_sign = game.attacking_sign(side);
+    let attackers = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    for player in attackers.iter_mut() {
+        player.sent_off = true;
+        player.velocity = Vec3::ZERO;
+    }
+    attackers[0].sent_off = false;
+    attackers[7].sent_off = false;
+    attackers[8].sent_off = false;
+    attackers[7].position = Vec3::new(20.0 * attack_sign, -8.0, 0.0);
+    attackers[8].position = Vec3::new(40.0 * attack_sign, 8.0, 0.0);
+
+    let defenders = if side == Side::Home {
+        &mut game.away
+    } else {
+        &mut game.home
+    };
+    for player in defenders.iter_mut() {
+        player.sent_off = true;
+        player.velocity = Vec3::ZERO;
+    }
+    for defender in defenders.iter_mut().take(3) {
+        defender.sent_off = false;
+    }
+    defenders[0].position = Vec3::new(attack_sign * 50.5, 0.0, 0.0);
+    defenders[1].position = Vec3::new(attack_sign * 30.0, -10.0, 0.0);
+    defenders[2].position = Vec3::new(attack_sign * 30.0, 10.0, 0.0);
+
+    (
+        Possession { side, player_id: 7 },
+        Possession { side, player_id: 8 },
+    )
+}
+
+#[test]
+fn ai_goalkeeper_distribution_waits_half_a_second_after_low_and_high_catches() {
+    let mut seed = 240;
+    for side in [Side::Home, Side::Away] {
+        for switched_ends in [false, true] {
+            for height in [0.55, 1.8] {
+                let mut game = live_match(seed, quick()).expect("valid settings");
+                seed += 1;
+                let owner =
+                    stage_goalkeeper_distribution_catch(&mut game, side, switched_ends, height);
+                let delay_ticks = (0.5_f64 / f64::from(game.settings.fixed_dt)).ceil() as u64;
+                assert!(delay_ticks > 0);
+
+                for expected_ticks in 1..delay_ticks {
+                    assert!(!game.advance_goalkeeper_hand_control(Input::default()));
+                    assert_eq!(game.goalkeeper_hand_control_ticks, Some(expected_ticks));
+                    assert_eq!(game.possession, Some(owner));
+                    assert!(game.pending_pass.is_none());
+                    assert!((game.ball.position.z - 1.6).abs() < 1.0e-6);
+                }
+
+                let mut twin = game.clone();
+                assert!(!game.advance_goalkeeper_hand_control(Input::default()));
+                assert!(!twin.advance_goalkeeper_hand_control(Input::default()));
+                assert_eq!(game.possession, None);
+                assert_eq!(game.goalkeeper_hand_control_ticks, None);
+                assert_eq!(game.last_touch, Some(owner));
+                assert_eq!(
+                    game.pending_pass.map(|pass| (pass.side, pass.player_id)),
+                    Some((side, 0))
+                );
+                let horizontal_speed =
+                    Vec3::new(game.ball.velocity.x, game.ball.velocity.y, 0.0).length();
+                assert!((horizontal_speed - 16.0).abs() < 1.0e-4);
+                assert!((game.ball.velocity.z - 4.5).abs() < 1.0e-4);
+                assert_eq!(game.state_hash(), twin.state_hash());
+            }
+        }
+    }
+}
+
+#[test]
+fn ai_goalkeeper_distribution_uses_onside_ai_receiver_and_shared_pass_bookkeeping() {
+    let mut seed = 248;
+    for side in [Side::Home, Side::Away] {
+        for switched_ends in [false, true] {
+            let mut game = live_match(seed, quick()).expect("valid settings");
+            seed += 1;
+            let owner = stage_goalkeeper_distribution_catch(&mut game, side, switched_ends, 1.8);
+            let (onside_receiver, offside_receiver) =
+                stage_goalkeeper_distribution_pass_options(&mut game, side);
+            let receiver_position = if side == Side::Home {
+                game.home[onside_receiver.player_id].position
+            } else {
+                game.away[onside_receiver.player_id].position
+            };
+            let expected_direction = Vec3::new(
+                receiver_position.x - game.ball.position.x,
+                receiver_position.y - game.ball.position.y,
+                0.0,
+            )
+            .normalize();
+            let delay_ticks = (0.5_f64 / f64::from(game.settings.fixed_dt)).ceil() as u64;
+            let mut twin = game.clone();
+
+            for _ in 0..delay_ticks {
+                assert!(!game.advance_goalkeeper_hand_control(Input::default()));
+                assert!(!twin.advance_goalkeeper_hand_control(Input::default()));
+                assert_eq!(game.state_hash(), twin.state_hash());
+            }
+
+            let actual_direction =
+                Vec3::new(game.ball.velocity.x, game.ball.velocity.y, 0.0).normalize();
+            assert!((actual_direction - expected_direction).length() < 1.0e-5);
+            assert_eq!(game.last_touch, Some(owner));
+            assert_eq!(
+                game.pending_pass.map(|pass| (pass.side, pass.player_id)),
+                Some((side, 0))
+            );
+            assert_ne!(
+                game.offside_candidates[side.index()] & (1u16 << offside_receiver.player_id),
+                0,
+                "the farther forward receiver remains an offside candidate"
+            );
+            assert_eq!(
+                game.offside_candidates[side.index()] & (1u16 << onside_receiver.player_id),
+                0,
+                "the selected receiver remains onside"
+            );
+
+            let ball_radius = game.ball.radius;
+            let reception = receiver_position + Vec3::new(0.4, 0.0, ball_radius);
+            game.ball.position = reception;
+            game.ball.velocity = Vec3::ZERO;
+            game.ball.spin = Vec3::ZERO;
+            twin.ball.position = reception;
+            twin.ball.velocity = Vec3::ZERO;
+            twin.ball.spin = Vec3::ZERO;
+            game.resolve_player_ball_collisions(Input::default());
+            twin.resolve_player_ball_collisions(Input::default());
+
+            assert_eq!(game.possession, Some(onside_receiver));
+            assert!(game.pending_pass.is_none());
+            assert_eq!(game.stats.home_passes, u32::from(side == Side::Home));
+            assert_eq!(game.stats.away_passes, u32::from(side == Side::Away));
+            assert_eq!(game.stats.home_offsides, 0);
+            assert_eq!(game.stats.away_offsides, 0);
+            assert_eq!(game.state_hash(), twin.state_hash());
+        }
+    }
+}
+
+#[test]
+fn selected_home_goalkeeper_is_not_automatically_distributed_by_ai() {
+    let mut game = live_match(252, quick()).expect("valid settings");
+    game.controlled_player = 0;
+    let owner = stage_goalkeeper_distribution_catch(&mut game, Side::Home, false, 1.8);
+    let delay_ticks = (0.5_f64 / f64::from(game.settings.fixed_dt)).ceil() as u64;
+
+    for expected_ticks in 1..=delay_ticks {
+        assert!(!game.advance_goalkeeper_hand_control(Input::default()));
+        assert_eq!(game.goalkeeper_hand_control_ticks, Some(expected_ticks));
+        assert_eq!(game.possession, Some(owner));
+        assert!(game.pending_pass.is_none());
+        assert!((game.ball.position.z - 1.6).abs() < 1.0e-6);
+    }
 }
 
 fn pending_direct_free_kick_at_position(
