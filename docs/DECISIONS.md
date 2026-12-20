@@ -207,6 +207,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Record the throw-in taker when a throw-in is released. If the active goalkeeper claims the ball for the same side before any other recorded player touch, award an indirect free kick to the opponents at the keeper's contact position. Clear this restriction after another player's recorded touch or a new dead-ball transition, and do not set it for other restart types. Reuse the existing low/high goalkeeper possession paths and include the taker identity in `state_hash`.
 - This is a narrow simulation proxy: the model does not identify hand versus foot contact or capture unrecorded contacts, and it is not complete Law 12 adjudication or a rendered catch/hand animation.
 
+### M5 goalkeeper hand-versus-foot handling proxy
+
+- Apply the existing teammate-pass and direct-throw-in handling restrictions only when possession comes from an explicit low/high goalkeeper catch candidate. If the goalkeeper instead wins ordinary low-ball foot control, treat the touch as legal, clear the throw-in restriction through the shared live-touch path, complete an eligible teammate pass, and do not start the hand-control timer.
+- This closes the false-positive case in the represented possession paths; it still does not detect physical hand contact outside those explicit catch candidates or complete Law 12 adjudication. Regressions cover both defending sides, legal foot control, illegal low/high catch claims, legal opponent passes and intervening touches.
+
 ### M5 goalkeeper eight-second hand-control limit
 
 - Start a deterministic fixed-step timer only when an active goalkeeper claims the ball through the explicit low- or high-ball catch path inside that goalkeeper's own penalty area. Ordinary foot possession does not start it. Allow exactly eight seconds; if `8.0 / fixed_dt` is effectively integral, tolerate floating-point division error when computing the last allowed step. At 120 Hz the offence occurs on the 961st step after the timer begins, not at exactly eight seconds.

@@ -80,7 +80,7 @@ impl Match {
                     self.award_goalkeeper_outside_area_handling(receiver, ball_position, input);
                     return;
                 }
-                self.set_possession(receiver, input);
+                self.set_possession(receiver, input, true);
                 self.begin_goalkeeper_hand_control(receiver);
                 self.sync_possession_ball();
                 return;
@@ -146,7 +146,7 @@ impl Match {
                     self.award_goalkeeper_outside_area_handling(receiver, ball_position, input);
                     return;
                 }
-                self.set_possession(receiver, input);
+                self.set_possession(receiver, input, is_goalkeeper_catch);
                 if is_goalkeeper_catch {
                     self.begin_goalkeeper_hand_control(receiver);
                 }
@@ -372,9 +372,10 @@ impl Match {
         false
     }
 
-    fn set_possession(&mut self, owner: Possession, input: Input) {
+    fn set_possession(&mut self, owner: Possession, input: Input, is_goalkeeper_catch: bool) {
         self.goalkeeper_hand_control_ticks = None;
-        if owner.player_id == 0
+        if is_goalkeeper_catch
+            && owner.player_id == 0
             && (self.pending_pass.is_some_and(|pass| {
                 pass.side == owner.side
                     && self.last_touch

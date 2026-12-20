@@ -3131,6 +3131,47 @@ fn goalkeeper_handling_uninterrupted_teammate_pass_awards_indirect_free_kick() {
 }
 
 #[test]
+fn goalkeeper_foot_control_of_uninterrupted_teammate_pass_is_legal() {
+    for (seed, side) in [(166, Side::Home), (167, Side::Away)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let goal_direction = -game.attacking_sign(side);
+        let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+        let ball_position = Vec3::new(goal_line_x - goal_direction * 8.0, 0.0, 0.11);
+        for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+            player.position = Vec3::new(0.0, 30.0, 0.0);
+            player.velocity = Vec3::ZERO;
+        }
+        let keeper_team = if side == Side::Home {
+            &mut game.home
+        } else {
+            &mut game.away
+        };
+        keeper_team[0].position = Vec3::new(ball_position.x + 0.5, 0.0, 0.0);
+        let keeper = Possession { side, player_id: 0 };
+        let passer = Possession { side, player_id: 6 };
+        game.ball.position = ball_position;
+        game.ball.velocity = Vec3::ZERO;
+        game.last_touch = Some(passer);
+        game.pending_pass = Some(PassOrigin {
+            side,
+            player_id: passer.player_id,
+        });
+        let mut twin = game.clone();
+
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(game.possession, Some(keeper));
+        assert_eq!(game.restart, None);
+        assert_eq!(game.stats.indirect_free_kicks, 0);
+        assert_eq!(game.goalkeeper_hand_control_ticks, None);
+        assert!(game.pending_pass.is_none());
+        assert_eq!(game.stats.home_passes + game.stats.away_passes, 1);
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+}
+
+#[test]
 fn goalkeeper_can_claim_a_teammate_pass_after_an_intervening_player_touch() {
     for (seed, deflector_side) in [(164, Side::Home), (165, Side::Away)] {
         let mut game = live_match(seed, quick()).expect("valid settings");
@@ -3198,6 +3239,32 @@ fn goalkeeper_cannot_claim_a_teammates_direct_throw_in_before_another_touch() {
         assert_eq!(game.possession, None);
         assert_eq!(game.stats.indirect_free_kicks, 1);
         assert_eq!(game.throw_in_handling_restriction, None);
+        assert_eq!(game.state_hash(), twin.state_hash());
+    }
+}
+
+#[test]
+fn goalkeeper_foot_control_of_teammates_direct_throw_in_is_legal() {
+    for (seed, side) in [(180, Side::Home), (181, Side::Away)] {
+        let (mut game, taker) = released_throw_in_by_side(seed, side);
+        stage_goalkeeper_claim(&mut game, side, 0.11);
+        let keeper_team = if side == Side::Home {
+            &mut game.home
+        } else {
+            &mut game.away
+        };
+        keeper_team[0].position = Vec3::new(game.ball.position.x + 0.5, 0.0, 0.0);
+        assert_eq!(game.throw_in_handling_restriction, Some(taker));
+        let mut twin = game.clone();
+
+        game.resolve_player_ball_collisions(Input::default());
+        twin.resolve_player_ball_collisions(Input::default());
+
+        assert_eq!(game.possession, Some(Possession { side, player_id: 0 }));
+        assert_eq!(game.restart, None);
+        assert_eq!(game.stats.indirect_free_kicks, 0);
+        assert_eq!(game.throw_in_handling_restriction, None);
+        assert_eq!(game.goalkeeper_hand_control_ticks, None);
         assert_eq!(game.state_hash(), twin.state_hash());
     }
 }
