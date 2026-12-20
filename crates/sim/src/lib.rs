@@ -804,7 +804,12 @@ impl Match {
         self.switch_latched = input.switch_player;
     }
 
-    fn assign_restart_possession(&mut self, side: Side, restart_position: Vec3) {
+    fn assign_restart_possession(
+        &mut self,
+        side: Side,
+        restart_position: Vec3,
+        restart_kind: RestartKind,
+    ) {
         let owner = self
             .home
             .iter()
@@ -825,6 +830,11 @@ impl Match {
             let field_x = self.settings.field_length * 0.5;
             let field_y = self.settings.field_width * 0.5;
             let behind_ball = restart_position - Vec3::X * (self.attacking_sign(owner.side) * 0.58);
+            let taker_y = if restart_kind == RestartKind::ThrowIn {
+                restart_position.y
+            } else {
+                behind_ball.y.clamp(-field_y + 0.5, field_y - 0.5)
+            };
             let team = if owner.side == Side::Home {
                 &mut self.home
             } else {
@@ -833,7 +843,7 @@ impl Match {
             if let Some(taker) = team.iter_mut().find(|player| player.id == owner.player_id) {
                 taker.position = Vec3::new(
                     behind_ball.x.clamp(-field_x + 0.5, field_x - 0.5),
-                    behind_ball.y.clamp(-field_y + 0.5, field_y - 0.5),
+                    taker_y,
                     0.0,
                 );
                 taker.velocity = Vec3::ZERO;
@@ -986,7 +996,7 @@ impl Match {
                 }
             }
             if restart_finished {
-                self.assign_restart_possession(restart.awarded_to, restart.position);
+                self.assign_restart_possession(restart.awarded_to, restart.position, restart.kind);
                 if restart.kind == RestartKind::KickOff {
                     self.kickoff_taker = self.possession;
                 }

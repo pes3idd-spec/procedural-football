@@ -4020,7 +4020,7 @@ fn awarded_home_restart_positions_and_selects_nearest_taker() {
     assert_eq!(game.controlled().map(|player| player.id), Some(taker_id));
     assert!(game.restart_release_pending());
     assert!((game.home[4].position.x - (restart.position.x - 0.58)).abs() < 0.001);
-    let restart_y = restart.position.y.clamp(-field_y + 0.5, field_y - 0.5);
+    let restart_y = restart.position.y;
     assert!((game.home[4].position.y - restart_y).abs() < 0.001);
 
     game.step(Input::default())
@@ -4065,6 +4065,114 @@ fn restart_release_requires_a_fresh_input_edge_after_the_countdown() {
     assert!(!game.restart_release_pending());
     assert!(game.possession.is_none());
     assert!(game.ball.velocity.length() > 0.0);
+}
+
+#[test]
+fn throw_in_foot_fault_awards_opponent_a_throw_in_from_the_same_spot() {
+    let cases = [
+        (Side::Home, 1.0_f32),
+        (Side::Away, 1.0_f32),
+        (Side::Home, -1.0_f32),
+        (Side::Away, -1.0_f32),
+    ];
+    for (index, (side, line_sign)) in cases.into_iter().enumerate() {
+        let mut game = live_match(140 + index as u64, quick()).expect("valid settings");
+        let field_y = game.settings.field_width * 0.5;
+        let player_id = if side == Side::Home {
+            game.home[game.controlled_player].id
+        } else {
+            6
+        };
+        let taker = Possession { side, player_id };
+        let position = Vec3::new(-3.0, line_sign * field_y, game.ball.radius);
+        let taker_y = position.y - line_sign * 0.5;
+        game.home
+            .iter_mut()
+            .chain(game.away.iter_mut())
+            .find(|player| player.side == side && player.id == player_id)
+            .expect("active thrower")
+            .position = Vec3::new(position.x, taker_y, 0.0);
+        game.pending_restart = Some(RestartState {
+            kind: RestartKind::ThrowIn,
+            awarded_to: side,
+            position,
+            ticks_remaining: 0,
+        });
+        game.possession = Some(taker);
+        game.last_touch = Some(taker);
+        game.restart_release_latched = false;
+        let mut twin = game.clone();
+        let release = Input {
+            restart_release: true,
+            ..Input::default()
+        };
+
+        game.step(release).expect("adjudicate foot-fault throw-in");
+        twin.step(release)
+            .expect("adjudicate deterministic twin throw-in");
+
+        assert_eq!(game.state_hash(), twin.state_hash());
+        let restart = game.restart.expect("opponent receives the throw-in");
+        assert_eq!(restart.kind, RestartKind::ThrowIn);
+        assert_eq!(restart.awarded_to, side.opponent());
+        assert_eq!(restart.position, position);
+        assert_eq!(restart.ticks_remaining, RESTART_PAUSE_TICKS);
+        assert!(game.pending_restart.is_none());
+        assert_eq!(game.possession, None);
+        assert_eq!(game.throw_in_handling_restriction, None);
+        assert_eq!(game.ball.position, position);
+        assert_eq!(game.ball.velocity, Vec3::ZERO);
+    }
+}
+
+#[test]
+fn throw_in_foot_anchor_within_touchline_contact_tolerance_is_legal() {
+    let cases = [
+        (Side::Home, 1.0_f32),
+        (Side::Away, 1.0_f32),
+        (Side::Home, -1.0_f32),
+        (Side::Away, -1.0_f32),
+    ];
+    for (index, (side, line_sign)) in cases.into_iter().enumerate() {
+        let mut game = live_match(150 + index as u64, quick()).expect("valid settings");
+        let field_y = game.settings.field_width * 0.5;
+        let player_id = if side == Side::Home {
+            game.home[game.controlled_player].id
+        } else {
+            6
+        };
+        let taker = Possession { side, player_id };
+        let position = Vec3::new(3.0, line_sign * field_y, game.ball.radius);
+        let taker_y = position.y - line_sign * 0.08;
+        game.home
+            .iter_mut()
+            .chain(game.away.iter_mut())
+            .find(|player| player.side == side && player.id == player_id)
+            .expect("active thrower")
+            .position = Vec3::new(position.x, taker_y, 0.0);
+        game.pending_restart = Some(RestartState {
+            kind: RestartKind::ThrowIn,
+            awarded_to: side,
+            position,
+            ticks_remaining: 0,
+        });
+        game.possession = Some(taker);
+        game.last_touch = Some(taker);
+        game.restart_release_latched = false;
+
+        game.step(Input {
+            restart_release: true,
+            ..Input::default()
+        })
+        .expect("release legal throw-in");
+
+        assert!(game.restart.is_none());
+        assert!(!game.restart_release_pending());
+        assert_eq!(game.restart_taker, Some(taker));
+        assert_eq!(game.throw_in_handling_restriction, Some(taker));
+        assert_eq!(game.last_touch, Some(taker));
+        assert!(game.ball.velocity.length() > 0.0);
+    }
 }
 
 #[test]
@@ -4135,6 +4243,9 @@ fn set_piece_release_profiles_point_into_play_and_are_deterministic() {
         };
         game.possession = Some(owner);
         game.last_touch = Some(owner);
+        if kind == RestartKind::ThrowIn {
+            game.home[owner.player_id].position = Vec3::new(position.x, position.y, 0.0);
+        }
         game.ball.position = position;
         game.ball.velocity = Vec3::ZERO;
         game.ball.spin = Vec3::ZERO;
@@ -4920,7 +5031,7 @@ fn sent_off_player_cannot_tackle_move_receive_or_take_a_restart() {
     });
     game.sync_possession_ball();
     assert_eq!(game.possession, None);
-    game.assign_restart_possession(Side::Home, ball_before);
+    game.assign_restart_possession(Side::Home, ball_before, RestartKind::DirectFreeKick);
     assert_ne!(game.possession.expect("active restart taker").player_id, 9);
 }
 
@@ -5040,7 +5151,14 @@ fn released_home_restart(seed: u64, kind: RestartKind) -> (Match, Possession) {
         side: Side::Home,
         player_id: game.home[game.controlled_player].id,
     };
-    let position = Vec3::new(0.0, 0.0, game.ball.radius);
+    let position = if kind == RestartKind::ThrowIn {
+        Vec3::new(0.0, game.settings.field_width * 0.5, game.ball.radius)
+    } else {
+        Vec3::new(0.0, 0.0, game.ball.radius)
+    };
+    if kind == RestartKind::ThrowIn {
+        game.home[taker.player_id].position = Vec3::new(position.x, position.y, 0.0);
+    }
     let restart = RestartState {
         kind,
         awarded_to: taker.side,
@@ -5229,6 +5347,14 @@ fn released_throw_in_by_side(seed: u64, side: Side) -> (Match, Possession) {
     };
     let taker = Possession { side, player_id };
     let position = Vec3::new(0.0, game.settings.field_width * 0.5, game.ball.radius);
+    let players = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    if let Some(player) = players.iter_mut().find(|player| player.id == player_id) {
+        player.position = Vec3::new(position.x, position.y, 0.0);
+    }
     let restart = RestartState {
         kind: RestartKind::ThrowIn,
         awarded_to: side,

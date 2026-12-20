@@ -10,6 +10,7 @@ const FREE_KICK_STAGING_RADIAL_STEP: f32 = 0.25;
 const FREE_KICK_STAGING_DIRECTION_COUNT: usize = 32;
 const FREE_KICK_STAGING_MAX_DISTANCE: f32 = 32.0;
 const THROW_IN_RELEASE_HEIGHT: f32 = 1.95;
+const THROW_IN_FOOT_PLACEMENT_TOLERANCE: f32 = 0.12;
 const GOAL_KICK_OPPONENT_CLEARANCE: f32 = 0.5;
 const CORNER_ARC_RADIUS: f32 = 1.0;
 const CORNER_OPPONENT_CLEARANCE: f32 = 9.15;
@@ -205,11 +206,28 @@ impl Match {
         } else {
             &self.away
         };
-        if !team
+        let Some(taker_position) = team
             .iter()
-            .any(|player| player.id == owner.player_id && !player.sent_off)
-        {
+            .find(|player| player.id == owner.player_id && !player.sent_off)
+            .map(|player| player.position)
+        else {
             return;
+        };
+
+        if restart.kind == RestartKind::ThrowIn {
+            let field_y = self.settings.field_width * 0.5;
+            let on_touchline = restart.position.y.abs() >= field_y - 1.0e-3;
+            let inward_sign = -restart.position.y.signum();
+            let foot_anchor_inside_distance = (taker_position.y - restart.position.y) * inward_sign;
+            if on_touchline && foot_anchor_inside_distance > THROW_IN_FOOT_PLACEMENT_TOLERANCE {
+                self.start_dead_ball_restart(
+                    RestartKind::ThrowIn,
+                    owner.side.opponent(),
+                    restart.position,
+                    input,
+                );
+                return;
+            }
         }
 
         let attack_sign = self.attacking_sign(owner.side);
