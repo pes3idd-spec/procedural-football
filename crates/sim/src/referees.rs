@@ -65,21 +65,23 @@ impl Match {
             return false;
         };
         let standing_reach_squared = STANDING_TACKLE_REACH * STANDING_TACKLE_REACH;
-        let Some(tackler_id) = self
+        let slide_reach_squared = SLIDE_TACKLE_REACH * SLIDE_TACKLE_REACH;
+        let Some((tackler_id, slide_tackle)) = self
             .away
             .iter()
             .filter(|player| player.id != 0 && !player.sent_off)
             .filter_map(|player| {
                 let distance_squared = carrier_position.distance_squared(player.position);
-                (distance_squared <= standing_reach_squared)
-                    .then_some((distance_squared, player.id))
+                (distance_squared <= slide_reach_squared).then_some((distance_squared, player.id))
             })
             .min_by(|(distance_a, id_a), (distance_b, id_b)| {
                 distance_a
                     .total_cmp(distance_b)
                     .then_with(|| id_a.cmp(id_b))
             })
-            .map(|(_, player_id)| player_id)
+            .map(|(distance_squared, player_id)| {
+                (player_id, distance_squared > standing_reach_squared)
+            })
         else {
             return false;
         };
@@ -87,7 +89,7 @@ impl Match {
             side: Side::Away,
             player_id: tackler_id,
         };
-        self.resolve_tackle_attempt(tackler, carrier, false, input)
+        self.resolve_tackle_attempt(tackler, carrier, slide_tackle, input)
     }
 
     fn resolve_tackle_attempt(

@@ -176,7 +176,13 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - During live play, after player movement and Home's user-triggered tackle resolution, synchronize the ball with the current Home carrier and let only the nearest active Away outfielder within 1.2 m attempt a standing tackle. Exclude stable roster ID 0 (the goalkeeper) and sent-off players; choose by carrier distance then stable player ID.
 - Reuse the common tackle resolver: a reachable ball changes possession; a missed ball within player reach follows the existing foul path to a direct free kick, penalty or bounded advantage. Suppress automatic attempts while a Home advantage is pending so one persistent close defender cannot record a new foul each fixed tick.
-- This deterministic close-pressure heuristic does not add Away slides/cautions, a tackle animation, tactical utility scoring or a broader referee/card model. Linux, Windows CI and acceptance evidence are tracked in `PROGRESS.md`.
+- This standing-tackle slice is a deterministic close-pressure heuristic and does not add tactical utility scoring, tackle animation or a broader referee/card model. Linux, Windows CI and acceptance evidence are tracked in `PROGRESS.md`.
+
+### M5 deterministic Away AI sliding tackle
+
+- Keep the existing candidate safeguards and stable nearest-player tie-break. When the selected active Away outfielder is farther than 1.2 m but no farther than 1.6 m from the Home carrier, classify that attempt as a slide; at or inside 1.2 m it remains a standing tackle. Do not generate a second attempt from another defender in the same fixed step.
+- Pass the selected tackle type through the shared resolver. A slide can win only when the ball is within the existing 0.9 m slide-ball reach; a missed slide uses the existing foul path and caution behavior, including penalty or bounded advantage when those conditions apply and a second-yellow dismissal where relevant. Preserve the pending-advantage guard.
+- This bounded distance heuristic does not add tackle animation, tactical utility scoring, straight-red/other-misconduct decisions or a full referee sequence. Linux verification passed for this slice; exact-head Windows CI evidence will be added to `PROGRESS.md` when it completes. Downloaded-executable acceptance remains separate.
 
 ### M5 penalty restart slice
 
