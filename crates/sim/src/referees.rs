@@ -9,6 +9,10 @@ const SLIDE_BALL_REACH: f32 = 0.9;
 pub(super) const PENALTY_AREA_DEPTH: f32 = 16.5;
 pub(super) const PENALTY_AREA_HALF_WIDTH: f32 = 20.15;
 const ADVANTAGE_DURATION_TICKS: u16 = 120;
+const DOGSO_MAX_GOAL_DISTANCE: f32 = 22.0;
+const DOGSO_MIN_GOALWARD_SPEED: f32 = 0.25;
+const DOGSO_MAX_OFFENDER_ADVANCE: f32 = 0.5;
+const DOGSO_DEFENDER_CORRIDOR_HALF_WIDTH: f32 = 3.0;
 
 impl Match {
     pub(super) fn resolve_tackle(
@@ -160,6 +164,61 @@ impl Match {
         goal_distance <= PENALTY_AREA_DEPTH && position.y.abs() <= PENALTY_AREA_HALF_WIDTH
     }
 
+    fn is_dogso_missed_tackle(&self, fouler: Possession, victim: Possession, foul: Vec3) -> bool {
+        if fouler.side != victim.side.opponent() || self.possession != Some(victim) {
+            return false;
+        }
+        let victim_team = match victim.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        };
+        let Some(carrier) = victim_team
+            .iter()
+            .find(|player| player.id == victim.player_id && !player.sent_off)
+        else {
+            return false;
+        };
+
+        let attack_sign = self.attacking_sign(victim.side);
+        let goal = Vec3::new(attack_sign * self.settings.field_length * 0.5, 0.0, 0.0);
+        let foul_ground = Vec3::new(foul.x, foul.y, 0.0);
+        if foul_ground.distance_squared(goal) > DOGSO_MAX_GOAL_DISTANCE.powi(2)
+            || carrier.velocity.x * attack_sign <= DOGSO_MIN_GOALWARD_SPEED
+        {
+            return false;
+        }
+
+        let fouler_team = match fouler.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        };
+        let Some(offender) = fouler_team
+            .iter()
+            .find(|player| player.id == fouler.player_id && !player.sent_off)
+        else {
+            return false;
+        };
+        if (offender.position.x - carrier.position.x) * attack_sign > DOGSO_MAX_OFFENDER_ADVANCE {
+            return false;
+        }
+
+        let defenders = match fouler.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        };
+        !defenders.iter().any(|defender| {
+            defender.id != 0
+                && defender.id != fouler.player_id
+                && !defender.sent_off
+                && point_is_on_goal_corridor(
+                    defender.position,
+                    carrier.position,
+                    goal,
+                    DOGSO_DEFENDER_CORRIDOR_HALF_WIDTH,
+                )
+        })
+    }
+
     fn award_missed_tackle_foul(
         &mut self,
         fouler: Possession,
@@ -168,9 +227,14 @@ impl Match {
         input: Input,
         bookable_slide: bool,
     ) {
-        self.record_foul(fouler, bookable_slide);
-        if self.inside_penalty_area(victim.side, position) {
+        let inside_area = self.inside_penalty_area(victim.side, position);
+        let dogso = self.is_dogso_missed_tackle(fouler, victim, position);
+        let direct_red = dogso && !inside_area;
+        self.record_foul(fouler, bookable_slide || (dogso && inside_area), direct_red);
+        if inside_area {
             self.award_penalty(victim, input);
+        } else if direct_red {
+            self.award_direct_free_kick(victim, position, input);
         } else if position.x * self.attacking_sign(victim.side) >= self.settings.field_length * 0.1
             && self.possession == Some(victim)
         {
@@ -213,7 +277,7 @@ impl Match {
         self.start_dead_ball_restart(RestartKind::Penalty, victim.side, position, input);
     }
 
-    fn record_foul(&mut self, fouler: Possession, bookable_slide: bool) {
+    fn record_foul(&mut self, fouler: Possession, bookable_slide: bool, direct_red: bool) {
         match fouler.side {
             Side::Home => {
                 self.stats.home_fouls = self.stats.home_fouls.saturating_add(1);
@@ -221,6 +285,34 @@ impl Match {
             Side::Away => {
                 self.stats.away_fouls = self.stats.away_fouls.saturating_add(1);
             }
+        }
+        if direct_red {
+            {
+                let team = if fouler.side == Side::Home {
+                    &mut self.home
+                } else {
+                    &mut self.away
+                };
+                let Some(player) = team.iter_mut().find(|player| player.id == fouler.player_id)
+                else {
+                    return;
+                };
+                if player.sent_off {
+                    return;
+                }
+                player.sent_off = true;
+                player.velocity = Vec3::ZERO;
+            }
+            match fouler.side {
+                Side::Home => {
+                    self.stats.home_red_cards = self.stats.home_red_cards.saturating_add(1);
+                }
+                Side::Away => {
+                    self.stats.away_red_cards = self.stats.away_red_cards.saturating_add(1);
+                }
+            }
+            self.ensure_controlled_home_player_active();
+            return;
         }
         if !bookable_slide {
             return;
@@ -319,4 +411,26 @@ impl Match {
             input,
         );
     }
+}
+
+fn point_is_on_goal_corridor(position: Vec3, start: Vec3, end: Vec3, half_width: f32) -> bool {
+    let segment_x = end.x - start.x;
+    let segment_y = end.y - start.y;
+    let segment_length_squared = segment_x * segment_x + segment_y * segment_y;
+    if segment_length_squared <= f32::EPSILON {
+        return false;
+    }
+
+    let relative_x = position.x - start.x;
+    let relative_y = position.y - start.y;
+    let projection = (relative_x * segment_x + relative_y * segment_y) / segment_length_squared;
+    if !(0.0..1.0).contains(&projection) {
+        return false;
+    }
+
+    let closest_x = start.x + projection * segment_x;
+    let closest_y = start.y + projection * segment_y;
+    let delta_x = position.x - closest_x;
+    let delta_y = position.y - closest_y;
+    delta_x * delta_x + delta_y * delta_y <= half_width * half_width
 }

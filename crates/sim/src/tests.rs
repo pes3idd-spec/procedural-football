@@ -5870,6 +5870,131 @@ fn away_ai_missed_slide_tackle_inside_area_books_and_awards_a_penalty() {
 }
 
 #[test]
+fn away_ai_dogso_missed_slide_is_a_direct_red_and_stops_automatic_advantage() {
+    let mut game = live_match(2134, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    stage_away_ai_tackle(
+        &mut game,
+        Vec3::new(31.0, 0.0, 0.0),
+        Vec3::new(31.58, 0.0, ball_radius),
+    );
+    game.home[9].velocity = Vec3::new(2.0, 0.0, 0.0);
+    game.away[4].position = Vec3::new(29.65, 0.0, 0.0);
+    let mut twin = game.clone();
+
+    assert!(game.resolve_away_ai_tackle(Input::default()));
+    assert!(twin.resolve_away_ai_tackle(Input::default()));
+
+    let restart = game.restart.expect("DOGSO direct-free-kick restart");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Home);
+    assert!(game.pending_advantage.is_none());
+    assert_eq!(game.stats.away_fouls, 1);
+    assert_eq!(game.stats.away_yellow_cards, 0);
+    assert_eq!(game.stats.away_red_cards, 1);
+    assert!(game.away[4].sent_off);
+    assert_eq!(game.away[4].velocity, Vec3::ZERO);
+    assert_eq!(game.state_hash(), twin.state_hash());
+}
+
+#[test]
+fn home_dogso_missed_slide_is_a_direct_red_and_selects_an_active_player() {
+    let mut game = live_match(2135, quick()).expect("valid settings");
+    let carrier = Possession {
+        side: Side::Away,
+        player_id: 9,
+    };
+    game.restart = None;
+    game.pending_restart = None;
+    game.pending_advantage = None;
+    game.goal_pause = 0;
+    game.controlled_player = 9;
+    game.possession = Some(carrier);
+    game.last_touch = Some(carrier);
+    game.away[9].position = Vec3::new(-31.0, 0.0, 0.0);
+    game.away[9].velocity = Vec3::new(-2.0, 0.0, 0.0);
+    game.home[9].position = Vec3::new(-29.65, 0.0, 0.0);
+    for defender in game
+        .home
+        .iter_mut()
+        .filter(|player| player.id != 0 && player.id != 9)
+    {
+        defender.position = Vec3::new(0.0, 30.0, 0.0);
+    }
+    game.ball.position = Vec3::new(-31.58, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    let mut twin = game.clone();
+
+    assert!(game.resolve_tackle(false, true, Input::default()));
+    assert!(twin.resolve_tackle(false, true, Input::default()));
+
+    let restart = game.restart.expect("DOGSO direct-free-kick restart");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(game.stats.home_fouls, 1);
+    assert_eq!(game.stats.home_yellow_cards, 0);
+    assert_eq!(game.stats.home_red_cards, 1);
+    assert!(game.home[9].sent_off);
+    assert_eq!(game.controlled().map(|player| player.id), Some(10));
+    assert_eq!(game.state_hash(), twin.state_hash());
+}
+
+#[test]
+fn dogso_heuristic_rejects_stationary_carrier_covering_defender_and_distance_over_22m() {
+    let ball_radius = 0.11;
+    for (seed, carrier_x, carrier_speed, covering_defender) in [
+        (2136, 31.0_f32, 0.0_f32, None),
+        (2137, 31.0, 2.0, Some(Vec3::new(40.0, 0.0, 0.0))),
+        (2138, 29.0, 2.0, None),
+    ] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        stage_away_ai_tackle(
+            &mut game,
+            Vec3::new(carrier_x, 0.0, 0.0),
+            Vec3::new(carrier_x + 0.58, 0.0, ball_radius),
+        );
+        game.home[9].velocity = Vec3::new(carrier_speed, 0.0, 0.0);
+        game.away[4].position = Vec3::new(carrier_x - 1.35, 0.0, 0.0);
+        if let Some(position) = covering_defender {
+            game.away[6].position = position;
+        }
+
+        assert!(game.resolve_away_ai_tackle(Input::default()));
+
+        assert_eq!(game.stats.away_red_cards, 0, "scenario seed {seed}");
+        assert!(!game.away[4].sent_off, "scenario seed {seed}");
+        assert_eq!(game.stats.away_yellow_cards, 1, "scenario seed {seed}");
+        assert!(game.pending_advantage.is_some(), "scenario seed {seed}");
+        assert!(game.restart.is_none(), "scenario seed {seed}");
+    }
+}
+
+#[test]
+fn dogso_attempt_inside_penalty_area_cautions_standing_tackler_not_sends_off() {
+    let mut game = live_match(2139, quick()).expect("valid settings");
+    stage_missed_slide_foul(&mut game, -40.0);
+    game.away[9].velocity = Vec3::new(-2.0, 0.0, 0.0);
+    for defender in game
+        .home
+        .iter_mut()
+        .filter(|player| player.id != 0 && player.id != 9)
+    {
+        defender.position = Vec3::new(0.0, 30.0, 0.0);
+    }
+
+    assert!(game.resolve_tackle(true, false, Input::default()));
+
+    let restart = game.restart.expect("penalty restart");
+    assert_eq!(restart.kind, RestartKind::Penalty);
+    assert_eq!(restart.awarded_to, Side::Away);
+    assert_eq!(game.home[9].yellow_cards, 1);
+    assert!(!game.home[9].sent_off);
+    assert_eq!(game.stats.home_yellow_cards, 1);
+    assert_eq!(game.stats.home_red_cards, 0);
+}
+
+#[test]
 fn away_ai_slide_foul_is_not_repeated_during_pending_advantage() {
     let mut game = live_match(2128, quick()).expect("valid settings");
     let ball_radius = game.ball.radius;
