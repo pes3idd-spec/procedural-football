@@ -5,6 +5,7 @@
 //! movement, and a bounded three-dimensional ball model. It has no engine runtime.
 
 use glam::Vec3;
+mod formations;
 mod free_kick_clearance;
 mod gameplay;
 mod net;
@@ -16,6 +17,7 @@ mod restarts;
 #[cfg(test)]
 mod tests;
 
+pub use formations::Formation;
 pub use net::{GoalNet, GOAL_NET_COLUMNS, GOAL_NET_ROWS};
 
 /// Number of players in a team.
@@ -132,6 +134,10 @@ pub struct Settings {
     pub max_steps: u64,
     /// Whether passes use the basic offside-position rule.
     pub offside_enabled: bool,
+    /// Starting formation used by the Home team.
+    pub home_formation: Formation,
+    /// Starting formation used by the Away team.
+    pub away_formation: Formation,
 }
 
 impl Default for Settings {
@@ -145,6 +151,8 @@ impl Default for Settings {
             half_seconds: DEFAULT_HALF_SECONDS,
             max_steps: 2_000_000,
             offside_enabled: true,
+            home_formation: Formation::FourThreeThree,
+            away_formation: Formation::FourThreeThree,
         }
     }
 }
@@ -458,8 +466,12 @@ impl Match {
             } else {
                 &mut away
             };
+            let formation = match side {
+                Side::Home => s.home_formation,
+                Side::Away => s.away_formation,
+            };
             for id in 0..PLAYERS_PER_TEAM {
-                let (x, y) = gameplay::formation(id);
+                let (x, y) = formation.anchor(id);
                 let point = Vec3::new(
                     x * s.field_length * 0.5 * side.sign(),
                     y * s.field_width * 0.5,
@@ -1301,6 +1313,9 @@ impl Match {
                 p.velocity.x,
                 p.velocity.y,
                 p.velocity.z,
+                p.home_position.x,
+                p.home_position.y,
+                p.home_position.z,
             ] {
                 float(&mut h, x);
             }

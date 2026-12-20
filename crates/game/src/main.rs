@@ -14,7 +14,7 @@ use glam::{Vec2, Vec3};
 use referee_signal::draw_referee_raised_hand_signal;
 use render::{FlyCamera, FrameScene, PlayerFrame, Renderer, SurfaceError};
 use serde::{Deserialize, Serialize};
-use sim::{Input, Match, MatchPhase, Settings, Side};
+use sim::{Formation, Input, Match, MatchPhase, Settings, Side};
 use ui::UiCanvas;
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -223,20 +223,42 @@ struct Cli {
     minutes: u32,
     viewer: bool,
     screenshot: Option<PathBuf>,
+    home_formation: Formation,
+    away_formation: Formation,
 }
 
 impl Cli {
     fn parse() -> Result<Self> {
+        Self::parse_args(std::env::args().skip(1))
+    }
+
+    fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Self> {
         let mut cli = Self {
             seed: 1,
             minutes: 90,
             ..Self::default()
         };
-        let mut args = std::env::args().skip(1);
+        let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--headless-sim" => cli.headless = true,
                 "--viewer" => cli.viewer = true,
+                "--home-formation" => {
+                    let value = args.next().ok_or_else(|| {
+                        anyhow!("--home-formation requires one of: 4-4-2, 4-3-3, 3-5-2, 4-2-3-1")
+                    })?;
+                    cli.home_formation = value
+                        .parse::<Formation>()
+                        .map_err(|error| anyhow!("invalid --home-formation '{value}': {error}"))?;
+                }
+                "--away-formation" => {
+                    let value = args.next().ok_or_else(|| {
+                        anyhow!("--away-formation requires one of: 4-4-2, 4-3-3, 3-5-2, 4-2-3-1")
+                    })?;
+                    cli.away_formation = value
+                        .parse::<Formation>()
+                        .map_err(|error| anyhow!("invalid --away-formation '{value}': {error}"))?;
+                }
                 "--seed" => {
                     cli.seed = args
                         .next()
@@ -261,7 +283,7 @@ impl Cli {
                     cli.screenshot = Some(PathBuf::from(path));
                 }
                 "--help" | "-h" => {
-                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, K tackle, L slide tackle, O toggle offside, Shift sprint, Tab switch, R release restart, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
+                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --home-formation 4-3-3 --away-formation 4-4-2\n  Formations: 4-4-2, 4-3-3 (default), 3-5-2, 4-2-3-1\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, K tackle, L slide tackle, O toggle offside, Shift sprint, Tab switch, R release restart, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
                     std::process::exit(0);
                 }
                 other => return Err(anyhow!("unknown option: {other}; use --help")),
@@ -271,7 +293,12 @@ impl Cli {
     }
 }
 
-fn run_headless(seed: u64, minutes: u32) -> Result<()> {
+fn run_headless(
+    seed: u64,
+    minutes: u32,
+    home_formation: Formation,
+    away_formation: Formation,
+) -> Result<()> {
     let half_seconds = minutes as f32 * 30.0;
     let max_steps = (minutes as u64)
         .saturating_mul(60)
@@ -281,6 +308,8 @@ fn run_headless(seed: u64, minutes: u32) -> Result<()> {
         fixed_dt: FIXED_DT,
         half_seconds,
         max_steps,
+        home_formation,
+        away_formation,
         ..Settings::default()
     };
     settings.field_length = 105.0;
@@ -366,11 +395,22 @@ fn run() -> Result<()> {
                 "--screenshot cannot be combined with --headless-sim"
             ));
         }
-        return run_headless(cli.seed, cli.minutes);
+        return run_headless(
+            cli.seed,
+            cli.minutes,
+            cli.home_formation,
+            cli.away_formation,
+        );
     }
     let event_loop = EventLoop::new().context("creating the native event loop")?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = GameApp::new(cli.seed, cli.viewer, cli.screenshot)?;
+    let mut app = GameApp::new(
+        cli.seed,
+        cli.viewer,
+        cli.screenshot,
+        cli.home_formation,
+        cli.away_formation,
+    )?;
     event_loop
         .run_app(&mut app)
         .context("running the native window loop")?;
@@ -413,7 +453,13 @@ struct GameApp {
 }
 
 impl GameApp {
-    fn new(seed: u64, viewer_mode: bool, screenshot_path: Option<PathBuf>) -> Result<Self> {
+    fn new(
+        seed: u64,
+        viewer_mode: bool,
+        screenshot_path: Option<PathBuf>,
+        home_formation: Formation,
+        away_formation: Formation,
+    ) -> Result<Self> {
         let mut settings = AppSettings::load();
         settings.width = settings.width.clamp(640, 3840);
         settings.height = settings.height.clamp(480, 2160);
@@ -422,6 +468,8 @@ impl GameApp {
             Settings {
                 fixed_dt: FIXED_DT,
                 half_seconds: HALF_SECONDS,
+                home_formation,
+                away_formation,
                 ..Settings::default()
             },
         )
@@ -1076,6 +1124,25 @@ fn goalkeeper_hand_control_countdown_label(seconds: Option<u8>) -> Option<&'stat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_formation_flags_select_independent_supported_shapes() {
+        let default = Cli::parse_args(std::iter::empty::<String>()).expect("default CLI");
+        assert_eq!(default.home_formation, Formation::FourThreeThree);
+        assert_eq!(default.away_formation, Formation::FourThreeThree);
+
+        let arguments = [
+            "--home-formation".to_owned(),
+            "4-4-2".to_owned(),
+            "--away-formation".to_owned(),
+            "3-5-2".to_owned(),
+        ];
+        let selected = Cli::parse_args(arguments).expect("valid formation flags");
+        assert_eq!(selected.home_formation, Formation::FourFourTwo);
+        assert_eq!(selected.away_formation, Formation::ThreeFiveTwo);
+        assert!(Cli::parse_args(["--home-formation".to_owned()]).is_err());
+        assert!(Cli::parse_args(["--away-formation".to_owned(), "5-3-2".to_owned()]).is_err());
+    }
 
     #[test]
     fn settings_json_round_trips_and_rejects_bad_sizes() {

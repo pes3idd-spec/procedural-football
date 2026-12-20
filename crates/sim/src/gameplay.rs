@@ -721,23 +721,6 @@ fn update_stamina(player: &mut Player, desired_speed: f32, dt: f32) {
     player.stamina = (player.stamina - rate * dt).clamp(0.0, 1.0);
 }
 
-pub(super) fn formation(id: usize) -> (f32, f32) {
-    match id {
-        0 => (-0.88, 0.0),
-        1 => (-0.62, -0.76),
-        2 => (-0.68, -0.26),
-        3 => (-0.68, 0.26),
-        4 => (-0.62, 0.76),
-        5 => (-0.23, -0.56),
-        6 => (-0.28, 0.0),
-        7 => (-0.23, 0.56),
-        8 => (0.25, -0.55),
-        9 => (0.34, 0.0),
-        10 => (0.25, 0.55),
-        _ => (0.0, 0.0),
-    }
-}
-
 pub(super) fn ai_primary_chaser(
     team: &[Player],
     ball: Vec3,

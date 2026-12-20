@@ -3032,6 +3032,172 @@ fn outside_frame_or_above_bar_does_not_score() {
 }
 
 #[test]
+fn formation_presets_have_expected_lines_and_mirrored_in_bounds_anchors() {
+    let cases = [
+        (Formation::FourFourTwo, &[4, 4, 2][..]),
+        (Formation::FourThreeThree, &[4, 3, 3][..]),
+        (Formation::ThreeFiveTwo, &[3, 5, 2][..]),
+        (Formation::FourTwoThreeOne, &[4, 2, 3, 1][..]),
+    ];
+
+    for (case_index, (formation, line_sizes)) in cases.into_iter().enumerate() {
+        let game = Match::new(
+            2_300 + case_index as u64,
+            Settings {
+                home_formation: formation,
+                away_formation: formation,
+                ..quick()
+            },
+        )
+        .expect("valid formation settings");
+        assert_eq!(game.home.len(), PLAYERS_PER_TEAM);
+        assert_eq!(game.away.len(), PLAYERS_PER_TEAM);
+
+        let mut next_id = 1;
+        let mut previous_line_max = game.home[0].home_position.x;
+        for line_size in line_sizes {
+            let line = &game.home[next_id..next_id + line_size];
+            let line_min = line
+                .iter()
+                .map(|player| player.home_position.x)
+                .min_by(f32::total_cmp)
+                .expect("non-empty formation line");
+            let line_max = line
+                .iter()
+                .map(|player| player.home_position.x)
+                .max_by(f32::total_cmp)
+                .expect("non-empty formation line");
+            assert!(
+                line_min > previous_line_max,
+                "{formation:?} forward line must be ahead of the previous line"
+            );
+            previous_line_max = line_max;
+            next_id += line_size;
+        }
+        assert_eq!(next_id, PLAYERS_PER_TEAM);
+
+        for (home, away) in game.home.iter().zip(&game.away) {
+            assert!(home.home_position.is_finite());
+            assert!(away.home_position.is_finite());
+            assert!(home.home_position.x.abs() <= game.settings.field_length * 0.5);
+            assert!(home.home_position.y.abs() <= game.settings.field_width * 0.5);
+            assert_eq!(home.id, away.id);
+            assert_eq!(home.home_position.x, -away.home_position.x);
+            assert_eq!(home.home_position.y, away.home_position.y);
+        }
+
+        for team in [&game.home, &game.away] {
+            for (index, player) in team.iter().enumerate() {
+                for other in &team[index + 1..] {
+                    let separation = Vec3::new(
+                        player.home_position.x - other.home_position.x,
+                        player.home_position.y - other.home_position.y,
+                        0.0,
+                    )
+                    .length();
+                    assert!(separation > 0.1, "formation anchors must be distinct");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn default_433_preserves_existing_anchors_and_hash_tracks_anchor_changes() {
+    let expected = [
+        (-0.88, 0.0),
+        (-0.62, -0.76),
+        (-0.68, -0.26),
+        (-0.68, 0.26),
+        (-0.62, 0.76),
+        (-0.23, -0.56),
+        (-0.28, 0.0),
+        (-0.23, 0.56),
+        (0.25, -0.55),
+        (0.34, 0.0),
+        (0.25, 0.55),
+    ];
+    let game = Match::new(2_310, quick()).expect("valid default settings");
+    assert_eq!(game.settings.home_formation, Formation::FourThreeThree);
+    assert_eq!(game.settings.away_formation, Formation::FourThreeThree);
+    for (player, (expected_x, expected_y)) in game.home.iter().zip(expected) {
+        let normalized_x = player.home_position.x / (game.settings.field_length * 0.5);
+        let normalized_y = player.home_position.y / (game.settings.field_width * 0.5);
+        assert!((normalized_x - expected_x).abs() < 1.0e-6);
+        assert!((normalized_y - expected_y).abs() < 1.0e-6);
+    }
+
+    let different_home = Match::new(
+        2_310,
+        Settings {
+            home_formation: Formation::FourFourTwo,
+            ..quick()
+        },
+    )
+    .expect("valid Home formation");
+    let different_away = Match::new(
+        2_310,
+        Settings {
+            away_formation: Formation::ThreeFiveTwo,
+            ..quick()
+        },
+    )
+    .expect("valid Away formation");
+    assert_ne!(game.state_hash(), different_home.state_hash());
+    assert_ne!(game.state_hash(), different_away.state_hash());
+
+    let mut changed_anchor = game.clone();
+    changed_anchor.home[1].home_position.x += 0.25;
+    assert_ne!(game.state_hash(), changed_anchor.state_hash());
+}
+
+#[test]
+fn formation_names_parse_and_selected_anchors_survive_halftime_end_switch() {
+    for (index, home_formation) in Formation::ALL.into_iter().enumerate() {
+        assert_eq!(home_formation.as_str().parse(), Ok(home_formation));
+        let away_formation = Formation::ALL[(index + 1) % Formation::ALL.len()];
+        let settings = Settings {
+            half_seconds: 0.05,
+            home_formation,
+            away_formation,
+            ..quick()
+        };
+        let mut game = Match::new(2_320 + index as u64, settings)
+            .expect("valid independent formation settings");
+        while game.phase == MatchPhase::FirstHalf {
+            game.step(Input::default()).expect("reach half-time");
+        }
+        assert_eq!(game.phase, MatchPhase::HalfTime);
+        let home_anchors: Vec<_> = game
+            .home
+            .iter()
+            .map(|player| player.home_position)
+            .collect();
+        let away_anchors: Vec<_> = game
+            .away
+            .iter()
+            .map(|player| player.home_position)
+            .collect();
+
+        game.step(Input::default())
+            .expect("start the second half with switched ends");
+
+        assert_eq!(game.phase, MatchPhase::SecondHalf);
+        assert_eq!(game.settings.home_formation, home_formation);
+        assert_eq!(game.settings.away_formation, away_formation);
+        for (player, original) in game.home.iter().zip(home_anchors) {
+            assert_eq!(player.home_position.x, -original.x);
+            assert_eq!(player.home_position.y, original.y);
+        }
+        for (player, original) in game.away.iter().zip(away_anchors) {
+            assert_eq!(player.home_position.x, -original.x);
+            assert_eq!(player.home_position.y, original.y);
+        }
+    }
+    assert!("5-3-2".parse::<Formation>().is_err());
+}
+
+#[test]
 fn teams_clock_and_control_contract() {
     let mut game = live_match(
         5,
