@@ -2020,17 +2020,19 @@ fn offside_candidate_is_snapshotted_at_pass_and_called_only_on_reception() {
     assert_ne!(game.state_hash(), no_candidates.state_hash());
 
     set_ball_for_receiver(&mut game, receiver);
+    let offside_position = game.home[receiver.player_id]
+        .position
+        .with_z(game.ball.radius);
     game.resolve_player_ball_collisions(Input::default());
 
     let restart = game.restart.expect("offside indirect free-kick countdown");
     assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
     assert_eq!(restart.awarded_to, Side::Away);
-    assert_eq!(
-        restart.position,
-        game.home[receiver.player_id]
-            .position
-            .with_z(game.ball.radius)
-    );
+    assert_eq!(restart.position, offside_position);
+    let staged_receiver = game.home[receiver.player_id].position - restart.position;
+    let clearance =
+        (staged_receiver.x * staged_receiver.x + staged_receiver.y * staged_receiver.y).sqrt();
+    assert!(clearance >= 9.15 - 1.0e-3);
     assert_eq!(game.stats.home_offsides, 1);
     assert_eq!(game.stats.away_offsides, 0);
     assert_eq!(game.stats.indirect_free_kicks, 1);
@@ -5531,4 +5533,135 @@ fn restart_taker_and_kickoff_taker_restrictions_participate_in_state_hash() {
         player_id: 7,
     });
     assert_ne!(different_taker.state_hash(), throw_in.state_hash());
+}
+
+#[test]
+fn free_kick_opponents_are_kept_at_least_9_15m_away_through_countdown() {
+    for kind in [RestartKind::DirectFreeKick, RestartKind::IndirectFreeKick] {
+        for awarded_to in [Side::Home, Side::Away] {
+            for switched_ends in [false, true] {
+                let mut game = live_match(2301, quick()).expect("valid settings");
+                game.switched_ends = switched_ends;
+                let restart_position = Vec3::new(-6.0, 4.0, game.ball.radius);
+                let opponents_side = awarded_to.opponent();
+                let awarded_positions: Vec<_> = if awarded_to == Side::Home {
+                    game.home.iter().map(|player| player.position).collect()
+                } else {
+                    game.away.iter().map(|player| player.position).collect()
+                };
+                let opponents = if opponents_side == Side::Home {
+                    &mut game.home
+                } else {
+                    &mut game.away
+                };
+                for player in opponents.iter_mut() {
+                    player.position = restart_position;
+                    player.velocity = Vec3::ZERO;
+                }
+                let mut twin = game.clone();
+                game.start_dead_ball_restart(kind, awarded_to, restart_position, Input::default());
+                twin.start_dead_ball_restart(kind, awarded_to, restart_position, Input::default());
+                assert_eq!(game.state_hash(), twin.state_hash());
+                let restart = game.restart.expect("free-kick countdown");
+                let opponents = if opponents_side == Side::Home {
+                    &game.home
+                } else {
+                    &game.away
+                };
+                for player in opponents.iter().filter(|player| !player.sent_off) {
+                    let delta = player.position - restart.position;
+                    let distance = (delta.x * delta.x + delta.y * delta.y).sqrt();
+                    assert!(
+                        distance >= 9.15 - 1.0e-3,
+                        "distance {distance}, kind {kind:?}, side {awarded_to:?}"
+                    );
+                }
+                let current_awarded_positions: Vec<_> = if awarded_to == Side::Home {
+                    game.home.iter().map(|player| player.position).collect()
+                } else {
+                    game.away.iter().map(|player| player.position).collect()
+                };
+                assert_eq!(current_awarded_positions, awarded_positions);
+
+                let opponent_ten = if opponents_side == Side::Home {
+                    &mut game.home[10]
+                } else {
+                    &mut game.away[10]
+                };
+                opponent_ten.position = restart_position;
+                opponent_ten.velocity = Vec3::ZERO;
+                let twin_opponent_ten = if opponents_side == Side::Home {
+                    &mut twin.home[10]
+                } else {
+                    &mut twin.away[10]
+                };
+                twin_opponent_ten.position = restart_position;
+                twin_opponent_ten.velocity = Vec3::ZERO;
+                game.step(Input::default())
+                    .expect("re-enforce free-kick distance during countdown");
+                twin.step(Input::default())
+                    .expect("replay deterministic free-kick placement");
+                assert_eq!(game.state_hash(), twin.state_hash());
+                let opponents = if opponents_side == Side::Home {
+                    &game.home
+                } else {
+                    &game.away
+                };
+                for player in opponents.iter().filter(|player| !player.sent_off) {
+                    let delta = player.position - restart.position;
+                    let distance = (delta.x * delta.x + delta.y * delta.y).sqrt();
+                    assert!(
+                        distance >= 9.15 - 1.0e-3,
+                        "countdown distance {distance}, kind {kind:?}, side {awarded_to:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn free_kick_inside_opponents_penalty_area_stages_them_outside_it() {
+    for awarded_to in [Side::Home, Side::Away] {
+        for switched_ends in [false, true] {
+            let mut game = live_match(2302, quick()).expect("valid settings");
+            game.switched_ends = switched_ends;
+            let attack_sign = game.attacking_sign(awarded_to);
+            let field_x = game.settings.field_length * 0.5;
+            let opponent_goal_line_x = attack_sign * field_x;
+            let restart_position = Vec3::new(attack_sign * (field_x - 6.0), 0.0, game.ball.radius);
+            let opponents = if awarded_to == Side::Home {
+                &mut game.away
+            } else {
+                &mut game.home
+            };
+            for player in opponents.iter_mut() {
+                player.position = restart_position;
+                player.velocity = Vec3::ZERO;
+            }
+            game.start_dead_ball_restart(
+                RestartKind::IndirectFreeKick,
+                awarded_to,
+                restart_position,
+                Input::default(),
+            );
+            let opponents = if awarded_to == Side::Home {
+                &game.away
+            } else {
+                &game.home
+            };
+            for player in opponents.iter().filter(|player| !player.sent_off) {
+                let delta = player.position - restart_position;
+                let distance = (delta.x * delta.x + delta.y * delta.y).sqrt();
+                assert!(distance >= 9.15 - 1.0e-3, "distance {distance}");
+                let depth = (opponent_goal_line_x - player.position.x) * attack_sign;
+                let in_penalty_area = (0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                    && player.position.y.abs() <= PENALTY_AREA_HALF_WIDTH;
+                assert!(
+                    !in_penalty_area,
+                    "opponent remained inside the penalty area"
+                );
+            }
+        }
+    }
 }

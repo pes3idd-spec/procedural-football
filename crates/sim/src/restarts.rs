@@ -6,6 +6,9 @@ use glam::Vec3;
 
 const FREE_KICK_WALL_DISTANCE: f32 = 9.15;
 const FREE_KICK_WALL_SPACING: f32 = 1.1;
+const FREE_KICK_STAGING_RADIAL_STEP: f32 = 0.25;
+const FREE_KICK_STAGING_DIRECTION_COUNT: usize = 32;
+const FREE_KICK_STAGING_MAX_DISTANCE: f32 = 32.0;
 const THROW_IN_RELEASE_HEIGHT: f32 = 1.95;
 const GOAL_KICK_OPPONENT_CLEARANCE: f32 = 0.5;
 const CORNER_ARC_RADIUS: f32 = 1.0;
@@ -47,6 +50,95 @@ impl Match {
                     continue;
                 }
                 player.position = wall_position;
+                player.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
+    pub(super) fn stage_free_kick_opponents_outside_distance(
+        &mut self,
+        awarded_to: Side,
+        position: Vec3,
+    ) {
+        let attack_sign = self.attacking_sign(awarded_to);
+        let field_x = self.settings.field_length * 0.5;
+        let field_y = self.settings.field_width * 0.5;
+        let opponent_goal_line_x = attack_sign * field_x;
+        let restart_inside_opponent_area = {
+            let depth = (opponent_goal_line_x - position.x) * attack_sign;
+            (0.0..=PENALTY_AREA_DEPTH).contains(&depth)
+                && position.y.abs() <= PENALTY_AREA_HALF_WIDTH
+        };
+        let is_inside_opponent_area = |point: Vec3| {
+            let depth = (opponent_goal_line_x - point.x) * attack_sign;
+            (0.0..=PENALTY_AREA_DEPTH).contains(&depth) && point.y.abs() <= PENALTY_AREA_HALF_WIDTH
+        };
+        let minimum_distance = FREE_KICK_WALL_DISTANCE - 1.0e-4;
+        let minimum_distance_squared = minimum_distance * minimum_distance;
+        let opponents = if awarded_to == Side::Home {
+            &mut self.away
+        } else {
+            &mut self.home
+        };
+
+        for player in opponents.iter_mut().filter(|player| !player.sent_off) {
+            let offset = Vec3::new(
+                player.position.x - position.x,
+                player.position.y - position.y,
+                0.0,
+            );
+            let already_clear = offset.length_squared() >= minimum_distance_squared;
+            let inside_area =
+                restart_inside_opponent_area && is_inside_opponent_area(player.position);
+            let on_own_goal_line_between_posts = !restart_inside_opponent_area
+                && (player.position.x - opponent_goal_line_x).abs() <= 0.5
+                && player.position.y.abs() <= self.settings.goal_width * 0.5;
+            if (already_clear && !inside_area) || on_own_goal_line_between_posts {
+                continue;
+            }
+
+            let mut staged_position = None;
+            let radial_steps = ((FREE_KICK_STAGING_MAX_DISTANCE - FREE_KICK_WALL_DISTANCE)
+                / FREE_KICK_STAGING_RADIAL_STEP)
+                .ceil() as usize;
+            'radius: for step in 0..=radial_steps {
+                let radius = FREE_KICK_WALL_DISTANCE + step as f32 * FREE_KICK_STAGING_RADIAL_STEP;
+                let mut best_candidate = None;
+                for direction_index in 0..FREE_KICK_STAGING_DIRECTION_COUNT {
+                    let angle = std::f32::consts::TAU * direction_index as f32
+                        / FREE_KICK_STAGING_DIRECTION_COUNT as f32;
+                    let candidate = Vec3::new(
+                        position.x + radius * angle.cos(),
+                        position.y + radius * angle.sin(),
+                        0.0,
+                    );
+                    if candidate.x.abs() > field_x - 0.5
+                        || candidate.y.abs() > field_y - 0.5
+                        || (restart_inside_opponent_area && is_inside_opponent_area(candidate))
+                    {
+                        continue;
+                    }
+                    let candidate_offset =
+                        Vec3::new(candidate.x - position.x, candidate.y - position.y, 0.0);
+                    if candidate_offset.length_squared() < minimum_distance_squared {
+                        continue;
+                    }
+                    let movement = candidate - player.position;
+                    let movement_squared = movement.x * movement.x + movement.y * movement.y;
+                    if best_candidate.is_none_or(|(best_movement_squared, _)| {
+                        movement_squared < best_movement_squared
+                    }) {
+                        best_candidate = Some((movement_squared, candidate));
+                    }
+                }
+                if let Some((_, candidate)) = best_candidate {
+                    staged_position = Some(candidate);
+                    break 'radius;
+                }
+            }
+
+            if let Some(candidate) = staged_position {
+                player.position = candidate;
                 player.velocity = Vec3::ZERO;
             }
         }

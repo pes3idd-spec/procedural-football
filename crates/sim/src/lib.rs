@@ -693,6 +693,12 @@ impl Match {
         if kind == RestartKind::DirectFreeKick {
             self.stage_direct_free_kick_wall(awarded_to, position);
         }
+        if matches!(
+            kind,
+            RestartKind::DirectFreeKick | RestartKind::IndirectFreeKick
+        ) {
+            self.stage_free_kick_opponents_outside_distance(awarded_to, position);
+        }
         self.kick_controller.cancel_for_dead_ball(input);
     }
 
@@ -949,6 +955,15 @@ impl Match {
                 }
                 if restart.kind == RestartKind::DirectFreeKick {
                     self.stage_direct_free_kick_wall(restart.awarded_to, restart.position);
+                }
+                if matches!(
+                    restart.kind,
+                    RestartKind::DirectFreeKick | RestartKind::IndirectFreeKick
+                ) {
+                    self.stage_free_kick_opponents_outside_distance(
+                        restart.awarded_to,
+                        restart.position,
+                    );
                 }
             }
             if restart_finished {
