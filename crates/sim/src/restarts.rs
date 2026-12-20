@@ -11,6 +11,7 @@ const FREE_KICK_STAGING_DIRECTION_COUNT: usize = 32;
 const FREE_KICK_STAGING_MAX_DISTANCE: f32 = 32.0;
 const THROW_IN_RELEASE_HEIGHT: f32 = 1.95;
 const THROW_IN_FOOT_PLACEMENT_TOLERANCE: f32 = 0.12;
+const THROW_IN_OPPONENT_CLEARANCE: f32 = 2.0;
 const GOAL_KICK_OPPONENT_CLEARANCE: f32 = 0.5;
 const CORNER_ARC_RADIUS: f32 = 1.0;
 const CORNER_OPPONENT_CLEARANCE: f32 = 9.15;
@@ -139,6 +140,66 @@ impl Match {
             }
 
             if let Some(candidate) = staged_position {
+                player.position = candidate;
+                player.velocity = Vec3::ZERO;
+            }
+        }
+    }
+
+    pub(super) fn stage_throw_in_opponents_outside_distance(
+        &mut self,
+        awarded_to: Side,
+        position: Vec3,
+    ) {
+        let restart_point = Vec3::new(position.x, position.y, 0.0);
+        let field_x = self.settings.field_length * 0.5 - 0.5;
+        let field_y = self.settings.field_width * 0.5 - 0.5;
+        let minimum_distance = THROW_IN_OPPONENT_CLEARANCE - 1.0e-4;
+        let minimum_distance_squared = minimum_distance * minimum_distance;
+        let clearance = THROW_IN_OPPONENT_CLEARANCE;
+        let opponents = if awarded_to == Side::Home {
+            &mut self.away
+        } else {
+            &mut self.home
+        };
+
+        for player in opponents.iter_mut().filter(|player| !player.sent_off) {
+            let offset = Vec3::new(
+                player.position.x - restart_point.x,
+                player.position.y - restart_point.y,
+                0.0,
+            );
+            if offset.length_squared() >= minimum_distance_squared {
+                continue;
+            }
+
+            let mut best_candidate = None;
+            for direction_index in 0..FREE_KICK_STAGING_DIRECTION_COUNT {
+                let angle = std::f32::consts::TAU * direction_index as f32
+                    / FREE_KICK_STAGING_DIRECTION_COUNT as f32;
+                let candidate = restart_point
+                    + Vec3::new(angle.cos() * clearance, angle.sin() * clearance, 0.0);
+                if candidate.x.abs() > field_x || candidate.y.abs() > field_y {
+                    continue;
+                }
+                let candidate_offset = Vec3::new(
+                    candidate.x - restart_point.x,
+                    candidate.y - restart_point.y,
+                    0.0,
+                );
+                if candidate_offset.length_squared() < minimum_distance_squared {
+                    continue;
+                }
+                let movement = candidate - player.position;
+                let movement_squared = movement.x * movement.x + movement.y * movement.y;
+                if best_candidate.is_none_or(|(best_movement_squared, _)| {
+                    movement_squared < best_movement_squared
+                }) {
+                    best_candidate = Some((movement_squared, candidate));
+                }
+            }
+
+            if let Some((_, candidate)) = best_candidate {
                 player.position = candidate;
                 player.velocity = Vec3::ZERO;
             }

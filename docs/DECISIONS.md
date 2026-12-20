@@ -288,6 +288,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Stage the restart taker's ground-plane anchor on the touchline. Treat up to 0.12 m inward from the line as a representative shoe-contact envelope; if the anchor is farther inside at release, award a new throw-in to the opponents from the same spot. Reuse the deterministic restart countdown and include no new random or persistent state.
 - This is a bounded positional proxy for the Law 15 requirement that part of each foot remain on the line or on the ground outside. It does not model foot orientation/animation, body facing, hand path, opponent 2 m clearance, the five-second countdown, or a ball touching the ground before entering the field. Source: [The FA / IFAB Law 15 — The Throw-in (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-15---the-throw-in).
 
+### M5 throw-in opponent clearance
+
+- Keep active opponents at least 2 m from the throw-in point using ground-plane distance. If a player is inside the clearance, choose the nearest valid point on a deterministic 32-direction, 2 m ring within player field margins; leave the awarded team, sent-off players and already-clear opponents unchanged, and stop their velocity when repositioned.
+- Apply this both when the restart is awarded and after each movement update during its existing 60-tick countdown; add no new timer or hashed state. This is immediate deterministic repositioning, not gradual movement or pre-play infringement/retake adjudication. Source: [The FA / IFAB Law 15 — The Throw-in (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-15---the-throw-in).
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

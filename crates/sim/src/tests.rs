@@ -4176,6 +4176,179 @@ fn throw_in_foot_anchor_within_touchline_contact_tolerance_is_legal() {
 }
 
 #[test]
+fn throw_in_stages_active_opponents_at_least_two_meters_from_the_restart_spot() {
+    let minimum_distance = 2.0_f32;
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (line_index, line_sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            let mut game = live_match(160 + (side_index * 2 + line_index) as u64, quick())
+                .expect("valid settings");
+            let field_x = game.settings.field_length * 0.5;
+            let field_y = game.settings.field_width * 0.5;
+            let restart = Vec3::new(field_x - 0.5, line_sign * field_y, game.ball.radius);
+            let ground_point = Vec3::new(restart.x, restart.y, 0.0);
+            let opponent_side = awarded_to.opponent();
+            let opponents = if opponent_side == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            for player in opponents.iter_mut().filter(|player| player.id != 10) {
+                let initial_distance = if player.id == 1 {
+                    minimum_distance - 0.01
+                } else if player.id == 2 {
+                    0.0
+                } else {
+                    0.4 + player.id as f32 * 0.15
+                };
+                player.position = ground_point - Vec3::X * initial_distance;
+                player.velocity = Vec3::splat(1.0);
+            }
+            let sent_off_position = ground_point - Vec3::X;
+            let sent_off = opponents
+                .iter_mut()
+                .find(|player| player.id == 3)
+                .expect("opponent outfielder exists");
+            sent_off.sent_off = true;
+            sent_off.position = sent_off_position;
+            let far_position = Vec3::ZERO;
+            let far_opponent = opponents
+                .iter_mut()
+                .find(|player| player.id == 10)
+                .expect("far opponent exists");
+            far_opponent.position = far_position;
+            far_opponent.velocity = Vec3::new(0.5, 0.25, 0.0);
+            let far_velocity = far_opponent.velocity;
+            let awarded_team_before = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            }
+            .iter()
+            .map(|player| (player.id, player.position, player.velocity))
+            .collect::<Vec<_>>();
+            let mut twin = game.clone();
+
+            game.start_dead_ball_restart(
+                RestartKind::ThrowIn,
+                awarded_to,
+                restart,
+                Input::default(),
+            );
+            twin.start_dead_ball_restart(
+                RestartKind::ThrowIn,
+                awarded_to,
+                restart,
+                Input::default(),
+            );
+
+            assert_eq!(game.state_hash(), twin.state_hash());
+            let opponents = if opponent_side == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            for player in opponents.iter().filter(|player| !player.sent_off) {
+                let offset = Vec3::new(
+                    player.position.x - ground_point.x,
+                    player.position.y - ground_point.y,
+                    0.0,
+                );
+                assert!(
+                    offset.length() + 1.0e-4 >= minimum_distance,
+                    "active opponent {} remained within the throw-in clearance",
+                    player.id
+                );
+                assert!(player.position.x.abs() <= field_x - 0.5 + 1.0e-4);
+                assert!(player.position.y.abs() <= field_y - 0.5 + 1.0e-4);
+            }
+            assert_eq!(
+                opponents
+                    .iter()
+                    .find(|player| player.id == 3)
+                    .expect("sent-off opponent exists")
+                    .position,
+                sent_off_position
+            );
+            let far_opponent = opponents
+                .iter()
+                .find(|player| player.id == 10)
+                .expect("far opponent exists");
+            assert_eq!(far_opponent.position, far_position);
+            assert_eq!(far_opponent.velocity, far_velocity);
+            let awarded_team_after = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            }
+            .iter()
+            .map(|player| (player.id, player.position, player.velocity))
+            .collect::<Vec<_>>();
+            assert_eq!(awarded_team_after, awarded_team_before);
+        }
+    }
+}
+
+#[test]
+fn throw_in_restages_opponents_after_movement_throughout_countdown() {
+    for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
+        for (line_index, line_sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
+            let mut game = live_match(170 + (side_index * 2 + line_index) as u64, quick())
+                .expect("valid settings");
+            let field_y = game.settings.field_width * 0.5;
+            let restart = Vec3::new(0.0, line_sign * field_y, game.ball.radius);
+            game.start_dead_ball_restart(
+                RestartKind::ThrowIn,
+                awarded_to,
+                restart,
+                Input::default(),
+            );
+            let opponent_side = awarded_to.opponent();
+            let mut twin = game.clone();
+
+            for _ in 0..RESTART_PAUSE_TICKS {
+                for match_state in [&mut game, &mut twin] {
+                    let opponents = if opponent_side == Side::Home {
+                        &mut match_state.home
+                    } else {
+                        &mut match_state.away
+                    };
+                    let player = opponents
+                        .iter_mut()
+                        .find(|player| player.id == 1)
+                        .expect("active opponent exists");
+                    player.position = Vec3::new(restart.x + 0.5, restart.y, 0.0);
+                    player.velocity = Vec3::ZERO;
+                }
+                game.step(Input::default())
+                    .expect("advance throw-in countdown");
+                twin.step(Input::default())
+                    .expect("repeat throw-in countdown");
+
+                let opponents = if opponent_side == Side::Home {
+                    &game.home
+                } else {
+                    &game.away
+                };
+                let player = opponents
+                    .iter()
+                    .find(|player| player.id == 1)
+                    .expect("active opponent exists");
+                let offset = Vec3::new(
+                    player.position.x - restart.x,
+                    player.position.y - restart.y,
+                    0.0,
+                );
+                assert!(
+                    offset.length() + 1.0e-4 >= 2.0,
+                    "opponent re-entered the throw-in clearance during countdown"
+                );
+                assert_eq!(game.state_hash(), twin.state_hash());
+            }
+        }
+    }
+}
+
+#[test]
 fn set_piece_release_profiles_point_into_play_and_are_deterministic() {
     let field_x = 52.5;
     let field_y = 34.0;

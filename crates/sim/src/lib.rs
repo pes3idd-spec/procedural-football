@@ -689,6 +689,9 @@ impl Match {
             position,
             ticks_remaining: RESTART_PAUSE_TICKS,
         });
+        if kind == RestartKind::ThrowIn {
+            self.stage_throw_in_opponents_outside_distance(awarded_to, position);
+        }
         if kind == RestartKind::GoalKick {
             self.stage_goal_kick_opponents_outside_penalty_area(awarded_to);
         }
@@ -973,6 +976,12 @@ impl Match {
             self.switch_latched = input.switch_player;
             if restart.kind != RestartKind::KickOff {
                 self.update_players(input);
+                if restart.kind == RestartKind::ThrowIn {
+                    self.stage_throw_in_opponents_outside_distance(
+                        restart.awarded_to,
+                        restart.position,
+                    );
+                }
                 if restart.kind == RestartKind::GoalKick {
                     self.stage_goal_kick_opponents_outside_penalty_area(restart.awarded_to);
                 }
