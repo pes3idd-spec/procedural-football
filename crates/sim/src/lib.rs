@@ -383,6 +383,8 @@ pub struct Match {
     throw_in_handling_restriction: Option<Possession>,
     /// Fixed steps of explicit goalkeeper hand control inside the penalty area.
     goalkeeper_hand_control_ticks: Option<u64>,
+    /// Remaining fixed steps before a shot-triggered goalkeeper dive can reach beyond its stance.
+    goalkeeper_dive_reaction_ticks: [Option<u16>; 2],
     /// Indirect-free-kick taker whose restart still forbids a direct goal.
     indirect_free_kick_goal_restriction: Option<Possession>,
     /// Direct-free-kick taker whose own goal cannot count without another touch.
@@ -494,6 +496,7 @@ impl Match {
             restart_taker_since_step: None,
             throw_in_handling_restriction: None,
             goalkeeper_hand_control_ticks: None,
+            goalkeeper_dive_reaction_ticks: [None; 2],
             indirect_free_kick_goal_restriction: None,
             direct_free_kick_own_goal_restriction: None,
             corner_own_goal_restriction: None,
@@ -669,6 +672,7 @@ impl Match {
         }
         self.possession = None;
         self.goalkeeper_hand_control_ticks = None;
+        self.goalkeeper_dive_reaction_ticks = [None; 2];
         self.restart_taker = None;
         self.restart_taker_since_step = None;
         self.throw_in_handling_restriction = None;
@@ -789,6 +793,7 @@ impl Match {
         self.possession = None;
         self.last_touch = None;
         self.pending_pass = None;
+        self.goalkeeper_dive_reaction_ticks = [None; 2];
         self.offside_candidates = [0; 2];
         self.pending_restart = None;
         self.restart_taker = None;
@@ -1326,6 +1331,14 @@ impl Match {
             add(&mut h, ticks);
         } else {
             add(&mut h, 0);
+        }
+        for ticks in self.goalkeeper_dive_reaction_ticks {
+            if let Some(ticks) = ticks {
+                add(&mut h, 1);
+                add(&mut h, u64::from(ticks));
+            } else {
+                add(&mut h, 0);
+            }
         }
         if let Some(pass) = self.pending_pass {
             add(&mut h, 1);

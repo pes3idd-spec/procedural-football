@@ -16,6 +16,11 @@ const GOALKEEPER_BODY_TOP: f32 = 1.85;
 const GOALKEEPER_LATERAL_REACH_HALF_WIDTH: f32 = 0.70;
 const GOALKEEPER_LATERAL_REACH_HEIGHT: f32 = 1.20;
 const GOALKEEPER_LATERAL_REACH_RADIUS: f32 = 0.14;
+const GOALKEEPER_DIVE_MAX_LATERAL_REACH: f32 = 1.25;
+const GOALKEEPER_DIVE_MIN_HEIGHT: f32 = 0.25;
+const GOALKEEPER_DIVE_MAX_HEIGHT: f32 = 2.25;
+const GOALKEEPER_DIVE_CONTACT_RADIUS: f32 = 0.14;
+const GOALKEEPER_DIVE_PLANE_OFFSET: f32 = 0.12;
 const MIN_GOALKEEPER_SAVE_SPEED: f32 = 8.0;
 const GOALKEEPER_SAVE_RESTITUTION: f32 = 0.35;
 
@@ -117,14 +122,27 @@ impl Match {
 
     fn resolve_goalkeeper_save(&mut self, previous_position: Vec3, input: Input) -> bool {
         if self.goal_pause > 0 {
+            self.goalkeeper_dive_reaction_ticks = [None; 2];
             return false;
         }
 
         for side in [Side::Home, Side::Away] {
             let goal_direction = -self.attacking_sign(side);
             if self.ball.velocity.x * goal_direction <= MIN_GOALKEEPER_SAVE_SPEED {
+                self.goalkeeper_dive_reaction_ticks[side.index()] = None;
                 continue;
             }
+            let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+            let on_target = predicted_goal_intercept(
+                self.ball.position,
+                self.ball.velocity,
+                goal_line_x,
+                self.settings.goal_width * 0.5,
+                self.settings.goal_height,
+                self.ball.radius,
+            )
+            .is_some();
+            let dive_ready = self.advance_goalkeeper_dive_response(side, on_target);
             let keeper_position = match side {
                 Side::Home => &self.home,
                 Side::Away => &self.away,
@@ -185,6 +203,28 @@ impl Match {
                         Some((closest_ball, closest_keeper, combined_radius, penetration));
                 }
             }
+            if dive_ready {
+                if let Some(crossing) =
+                    segment_plane_crossing(previous_position, self.ball.position, keeper_position.x)
+                {
+                    let lateral_offset = (crossing.y - keeper_position.y).abs();
+                    if lateral_offset <= GOALKEEPER_DIVE_MAX_LATERAL_REACH + 1.0e-4
+                        && (GOALKEEPER_DIVE_MIN_HEIGHT..=GOALKEEPER_DIVE_MAX_HEIGHT)
+                            .contains(&crossing.z)
+                    {
+                        let combined_radius = self.ball.radius + GOALKEEPER_DIVE_CONTACT_RADIUS;
+                        let closest_keeper =
+                            crossing + Vec3::X * (goal_direction * GOALKEEPER_DIVE_PLANE_OFFSET);
+                        let penetration = combined_radius - GOALKEEPER_DIVE_PLANE_OFFSET;
+                        if selected_contact.is_none_or(|(_, _, _, best_penetration)| {
+                            penetration > best_penetration
+                        }) {
+                            selected_contact =
+                                Some((crossing, closest_keeper, combined_radius, penetration));
+                        }
+                    }
+                }
+            }
             let Some((closest_ball, closest_keeper, combined_radius, _)) = selected_contact else {
                 continue;
             };
@@ -197,6 +237,7 @@ impl Match {
                 -goal_direction_vector
             };
             self.ball.position = closest_ball + normal * combined_radius;
+            self.goalkeeper_dive_reaction_ticks = [None; 2];
             let owner = Possession { side, player_id: 0 };
             if self.record_live_ball_touch(owner, input) {
                 return true;
@@ -225,6 +266,23 @@ impl Match {
             return true;
         }
         false
+    }
+
+    fn advance_goalkeeper_dive_response(&mut self, side: Side, on_target: bool) -> bool {
+        let reaction_ticks = &mut self.goalkeeper_dive_reaction_ticks[side.index()];
+        let Some(ticks_remaining) = *reaction_ticks else {
+            return false;
+        };
+        if !on_target {
+            *reaction_ticks = None;
+            return false;
+        }
+        if ticks_remaining == 0 {
+            return true;
+        }
+        let remaining = ticks_remaining - 1;
+        *reaction_ticks = Some(remaining);
+        remaining == 0
     }
 
     fn resolve_goal_net_contact(&mut self, previous_position: Vec3) {
@@ -340,12 +398,54 @@ impl Match {
         self.pending_kickoff = Some(scoring_side.opponent());
         self.possession = None;
         self.goalkeeper_hand_control_ticks = None;
+        self.goalkeeper_dive_reaction_ticks = [None; 2];
         self.pending_pass = None;
         self.pending_advantage = None;
         self.offside_candidates = [0; 2];
         self.goal_pause = 60;
         self.record_stoppage_pause(self.goal_pause);
     }
+}
+
+fn predicted_goal_intercept(
+    position: Vec3,
+    velocity: Vec3,
+    goal_line_x: f32,
+    goal_half_width: f32,
+    goal_height: f32,
+    ball_radius: f32,
+) -> Option<Vec3> {
+    if velocity.x.abs() <= f32::EPSILON {
+        return None;
+    }
+    let travel_time = (goal_line_x - position.x) / velocity.x;
+    if !travel_time.is_finite() || travel_time <= 0.0 {
+        return None;
+    }
+    let crossing = Vec3::new(
+        goal_line_x,
+        position.y + velocity.y * travel_time,
+        position.z + velocity.z * travel_time - 4.905 * travel_time * travel_time,
+    );
+    if crossing.y.abs() > goal_half_width - ball_radius
+        || crossing.z < ball_radius
+        || crossing.z > goal_height - ball_radius
+    {
+        return None;
+    }
+    Some(crossing)
+}
+
+fn segment_plane_crossing(start: Vec3, end: Vec3, plane_x: f32) -> Option<Vec3> {
+    let delta_x = end.x - start.x;
+    if delta_x.abs() <= f32::EPSILON {
+        return None;
+    }
+    let fraction = (plane_x - start.x) / delta_x;
+    if !(0.0..=1.0).contains(&fraction) {
+        return None;
+    }
+    Some(start + (end - start) * fraction)
 }
 
 fn find_out_of_play_crossing(

@@ -4449,6 +4449,121 @@ fn goalkeeper_does_not_block_a_shot_outside_body_reach() {
     assert_eq!(game.stats.away_saves, 0);
 }
 
+fn goalkeeper_dive_case(
+    seed: u64,
+    keeper_side: Side,
+    lateral_offset: f32,
+    ball_height: f32,
+    reaction_ticks: u16,
+) -> Match {
+    let mut game = live_match(seed, quick()).expect("valid settings");
+    let goal_direction = -game.attacking_sign(keeper_side);
+    let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+    let keeper_position = Vec3::new(goal_line_x - goal_direction, 0.0, 0.0);
+    let keeper = match keeper_side {
+        Side::Home => &mut game.home[0],
+        Side::Away => &mut game.away[0],
+    };
+    keeper.position = keeper_position;
+    keeper.velocity = Vec3::ZERO;
+    game.ball.position = keeper_position - Vec3::X * goal_direction * 0.1
+        + Vec3::Y * lateral_offset
+        + Vec3::Z * ball_height;
+    game.ball.velocity = Vec3::X * goal_direction * 24.0;
+    game.ball.spin = Vec3::ZERO;
+    game.possession = None;
+    game.pending_pass = None;
+    game.last_touch = None;
+    game.goalkeeper_dive_reaction_ticks = [None; 2];
+    game.goalkeeper_dive_reaction_ticks[keeper_side.index()] = Some(reaction_ticks);
+    game
+}
+
+#[test]
+fn shot_arms_and_hashes_the_opposing_goalkeeper_dive_response() {
+    let mut game = live_match(140, quick()).expect("valid settings");
+    let owner = Possession {
+        side: Side::Home,
+        player_id: 9,
+    };
+    let shooter_position = Vec3::new(game.settings.field_length * 0.5 - 18.0, 0.0, 0.0);
+    game.home[9].position = shooter_position;
+    game.ball.position = shooter_position + Vec3::X * 0.58 + Vec3::Z * game.ball.radius;
+    game.possession = Some(owner);
+
+    game.apply_kick(
+        Side::Home,
+        owner.player_id,
+        gameplay::KickAction::Shot,
+        Input::default(),
+    );
+
+    let expected_ticks = (0.18 / game.settings.fixed_dt).ceil() as u16;
+    assert_eq!(
+        game.goalkeeper_dive_reaction_ticks[Side::Away.index()],
+        Some(expected_ticks)
+    );
+    assert_eq!(
+        game.goalkeeper_dive_reaction_ticks[Side::Home.index()],
+        None
+    );
+    let mut without_reaction = game.clone();
+    without_reaction.goalkeeper_dive_reaction_ticks = [None; 2];
+    assert_ne!(game.state_hash(), without_reaction.state_hash());
+    assert_eq!(game.state_hash(), game.clone().state_hash());
+}
+
+#[test]
+fn goalkeeper_dive_saves_respect_reaction_and_reach_boundaries_for_both_ends() {
+    for (seed, keeper_side, lateral_offset, ball_height) in [
+        (141, Side::Home, 1.25, 1.20),
+        (142, Side::Away, -1.25, 2.25),
+    ] {
+        let mut game = goalkeeper_dive_case(seed, keeper_side, lateral_offset, ball_height, 0);
+        let mut twin = game.clone();
+        let previous = game.ball.position;
+
+        game.update_ball(game.settings.fixed_dt, previous, Input::default());
+        twin.update_ball(twin.settings.fixed_dt, previous, Input::default());
+
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert_eq!(
+            game.last_touch,
+            Some(Possession {
+                side: keeper_side,
+                player_id: 0
+            })
+        );
+        match keeper_side {
+            Side::Home => assert_eq!(game.stats.home_saves, 1),
+            Side::Away => assert_eq!(game.stats.away_saves, 1),
+        }
+        let saved_position = game.ball.position;
+        game.update_ball(game.settings.fixed_dt, saved_position, Input::default());
+        assert_eq!(game.stats.home_saves + game.stats.away_saves, 1);
+    }
+
+    for (seed, keeper_side, lateral_offset, ball_height, reaction_ticks) in [
+        (143, Side::Home, 1.26, 1.20, 0),
+        (144, Side::Away, 1.10, 2.26, 0),
+        (145, Side::Home, 1.10, 1.20, 2),
+    ] {
+        let mut game = goalkeeper_dive_case(
+            seed,
+            keeper_side,
+            lateral_offset,
+            ball_height,
+            reaction_ticks,
+        );
+        let previous = game.ball.position;
+
+        game.update_ball(game.settings.fixed_dt, previous, Input::default());
+
+        assert_eq!(game.last_touch, None);
+        assert_eq!(game.stats.home_saves + game.stats.away_saves, 0);
+    }
+}
+
 #[test]
 fn outfield_ai_sprints_on_a_nearby_chase_only_when_stamina_is_available() {
     let mut fresh = live_match(125, quick()).expect("valid settings");

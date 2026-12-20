@@ -20,6 +20,7 @@ const AI_PASS_PRESSURE_DISTANCE: f32 = 5.5;
 const AI_CLEAR_PRESSURE_DISTANCE: f32 = 3.0;
 const AI_CLEAR_SPEED: f32 = 22.0;
 const AI_CLEAR_LIFT: f32 = 4.0;
+const GOALKEEPER_DIVE_REACTION_SECONDS: f32 = 0.18;
 const AI_OFF_BALL_RUN_GOAL_RANGE: f32 = 32.0;
 const AI_OFF_BALL_RUN_LEAD: f32 = 5.0;
 const AI_OFF_BALL_RUN_CLEARANCE: f32 = 0.5;
@@ -601,7 +602,12 @@ impl Match {
             return;
         }
         self.goalkeeper_hand_control_ticks = None;
+        self.goalkeeper_dive_reaction_ticks = [None; 2];
         if action == KickAction::Shot {
+            let reaction_ticks = (GOALKEEPER_DIVE_REACTION_SECONDS / self.settings.fixed_dt)
+                .ceil()
+                .clamp(1.0, u16::MAX as f32) as u16;
+            self.goalkeeper_dive_reaction_ticks[side.opponent().index()] = Some(reaction_ticks);
             self.offside_candidates = [0; 2];
             let human_controlled = side == Side::Home
                 && self
