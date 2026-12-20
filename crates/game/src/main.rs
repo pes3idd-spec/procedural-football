@@ -718,6 +718,23 @@ impl GameApp {
             &self.clock_text,
             [0.95, 0.79, 0.15, 1.0],
         );
+        if let Some(label) = goalkeeper_hand_control_countdown_label(
+            self.match_state.goalkeeper_hand_control_countdown_seconds(),
+        ) {
+            let panel_w = 270.0;
+            let panel_x = (w - panel_w) * 0.5;
+            let panel_y = 62.0;
+            self.canvas
+                .rect(panel_x, panel_y, panel_w, 42.0, [0.48, 0.10, 0.035, 0.94]);
+            let text_width = label.len() as f32 * 6.0;
+            self.canvas.text(
+                panel_x + (panel_w - text_width) * 0.5,
+                panel_y + 14.0,
+                1.0,
+                label,
+                [1.0, 0.96, 0.88, 1.0],
+            );
+        }
         if self.viewer_mode {
             self.canvas
                 .rect(16.0, 78.0, 360.0, 44.0, [0.03, 0.05, 0.08, 0.88]);
@@ -1007,6 +1024,17 @@ impl ApplicationHandler for GameApp {
     }
 }
 
+fn goalkeeper_hand_control_countdown_label(seconds: Option<u8>) -> Option<&'static str> {
+    match seconds {
+        Some(1) => Some("KEEPER HAND CONTROL: 1"),
+        Some(2) => Some("KEEPER HAND CONTROL: 2"),
+        Some(3) => Some("KEEPER HAND CONTROL: 3"),
+        Some(4) => Some("KEEPER HAND CONTROL: 4"),
+        Some(5) => Some("KEEPER HAND CONTROL: 5"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,5 +1152,32 @@ mod tests {
             ),
             "57:07"
         );
+    }
+
+    #[test]
+    fn goalkeeper_hand_control_hud_label_covers_only_seconds_one_through_five() {
+        assert_eq!(goalkeeper_hand_control_countdown_label(None), None);
+        assert_eq!(goalkeeper_hand_control_countdown_label(Some(0)), None);
+        assert_eq!(
+            goalkeeper_hand_control_countdown_label(Some(1)),
+            Some("KEEPER HAND CONTROL: 1")
+        );
+        assert_eq!(
+            goalkeeper_hand_control_countdown_label(Some(2)),
+            Some("KEEPER HAND CONTROL: 2")
+        );
+        assert_eq!(
+            goalkeeper_hand_control_countdown_label(Some(3)),
+            Some("KEEPER HAND CONTROL: 3")
+        );
+        assert_eq!(
+            goalkeeper_hand_control_countdown_label(Some(4)),
+            Some("KEEPER HAND CONTROL: 4")
+        );
+        assert_eq!(
+            goalkeeper_hand_control_countdown_label(Some(5)),
+            Some("KEEPER HAND CONTROL: 5")
+        );
+        assert_eq!(goalkeeper_hand_control_countdown_label(Some(6)), None);
     }
 }

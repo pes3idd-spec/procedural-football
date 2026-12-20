@@ -17,6 +17,17 @@ const GOALKEEPER_HIGH_CATCH_PLANAR_RADIUS: f32 = 1.25;
 const GOALKEEPER_HAND_CONTROL_SECONDS: f64 = 8.0;
 
 impl Match {
+    /// Returns the visible whole-second hand-control countdown during its final five seconds.
+    pub fn goalkeeper_hand_control_countdown_seconds(&self) -> Option<u8> {
+        let ticks = self.goalkeeper_hand_control_ticks?;
+        let remaining =
+            GOALKEEPER_HAND_CONTROL_SECONDS - ticks as f64 * f64::from(self.settings.fixed_dt);
+        if !remaining.is_finite() || remaining <= 0.0 || remaining > 5.0 {
+            return None;
+        }
+        Some(remaining.ceil() as u8)
+    }
+
     pub(super) fn sync_possession_ball(&mut self) {
         let Some(owner) = self.possession else {
             return;

@@ -3021,6 +3021,38 @@ fn goalkeeper_hand_control_allowed_ticks(fixed_dt: f32) -> u64 {
 }
 
 #[test]
+fn goalkeeper_hand_control_countdown_shows_only_the_final_five_seconds() {
+    let mut game = live_match(194, quick()).expect("valid settings");
+    assert_eq!(game.goalkeeper_hand_control_countdown_seconds(), None);
+
+    let ticks_per_second = (1.0 / f64::from(game.settings.fixed_dt)).round() as u64;
+    for (elapsed_seconds, expected) in [
+        (0, None),
+        (2, None),
+        (3, Some(5)),
+        (4, Some(4)),
+        (5, Some(3)),
+        (6, Some(2)),
+        (7, Some(1)),
+        (8, None),
+    ] {
+        game.goalkeeper_hand_control_ticks = Some(ticks_per_second * elapsed_seconds);
+        assert_eq!(
+            game.goalkeeper_hand_control_countdown_seconds(),
+            expected,
+            "elapsed={elapsed_seconds}s"
+        );
+    }
+
+    game.goalkeeper_hand_control_ticks =
+        Some((2.99 / f64::from(game.settings.fixed_dt)).round() as u64);
+    assert_eq!(game.goalkeeper_hand_control_countdown_seconds(), None);
+    game.goalkeeper_hand_control_ticks =
+        Some((3.01 / f64::from(game.settings.fixed_dt)).round() as u64);
+    assert_eq!(game.goalkeeper_hand_control_countdown_seconds(), Some(5));
+}
+
+#[test]
 fn goalkeeper_hand_control_clock_starts_only_on_explicit_low_and_high_catches() {
     for (seed, height) in [(182, 0.11), (183, 1.8)] {
         let mut game = live_match(seed, quick()).expect("valid settings");
