@@ -137,6 +137,7 @@ impl Match {
             (restart.kind == RestartKind::IndirectFreeKick).then_some(owner);
         self.direct_free_kick_own_goal_restriction =
             (restart.kind == RestartKind::DirectFreeKick).then_some(owner);
+        self.corner_own_goal_restriction = (restart.kind == RestartKind::Corner).then_some(owner);
         self.kickoff_taker = None;
         self.possession = None;
         self.pending_pass = None;

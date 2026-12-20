@@ -217,6 +217,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - At release of a `DirectFreeKick`, track the taker until another player records a live touch. Suppress only a direct entry into the taker's own goal while the marker is active; the existing goal-line classifier then awards a corner to the opponents. A direct entry into the opponents' goal remains a valid goal. Clear the marker on another player's recorded live touch and dead-ball/kickoff transitions, and include it in `state_hash`.
 - Keep the state scoped to direct-free-kick restarts and independent from the indirect-free-kick and throw-in markers. Regressions cover both teams, switched ends, the own-goal corner, a direct opponent-goal score, and own-goal scoring after either team's intervening touch. This implements only the bounded Law 13 direct-free-kick outcomes; touch recognition depends on the simulator's recorded contacts. Sources: [IFAB Law 13 — Free Kicks](https://www.theifab.com/laws/latest/free-kicks/) and [The FA Law 13 — Free Kicks (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-13---free-kicks).
 
+### M5 corner own-goal restriction
+
+- On a released corner, track the restart taker until another player records a live touch. A direct entry into the taker's own goal is not a goal; reuse the existing goal-line classifier to award a corner to the opposing team. A direct entry into the opponents' goal remains valid. Clear this marker after an intervening touch or dead-ball/kickoff transition and include it in `state_hash`.
+- Keep this rule independent from throw-in and free-kick restrictions. Regressions cover both sides and switched ends for the own-goal award and valid opponent-goal score, plus scoring an own goal after either team's intervening touch. This is only the bounded Law 17 direct-goal outcome; touch detection is limited to contacts recorded by the simulator. Source: [IFAB Law 17 — The Corner Kick](https://www.theifab.com/laws/latest/the-corner-kick/).
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

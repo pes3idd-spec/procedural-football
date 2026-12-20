@@ -339,6 +339,12 @@ impl Match {
         {
             self.direct_free_kick_own_goal_restriction = None;
         }
+        if self
+            .corner_own_goal_restriction
+            .is_some_and(|taker| taker != touch)
+        {
+            self.corner_own_goal_restriction = None;
+        }
         if let Some(kickoff_taker) = self.kickoff_taker.take() {
             if kickoff_taker == touch {
                 self.restart_taker = Some(touch);

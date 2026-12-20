@@ -237,7 +237,7 @@ impl Match {
     }
 
     pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
-        // Direct goals are invalid from throw-ins and indirect free kicks until another recorded touch.
+        // Throw-ins and indirect free kicks cannot score directly before another recorded touch.
         if self.throw_in_handling_restriction.is_some()
             || self.indirect_free_kick_goal_restriction.is_some()
         {
@@ -280,6 +280,9 @@ impl Match {
         if self
             .direct_free_kick_own_goal_restriction
             .is_some_and(|taker| taker.side != scoring_side)
+            || self
+                .corner_own_goal_restriction
+                .is_some_and(|taker| taker.side != scoring_side)
         {
             return;
         }
