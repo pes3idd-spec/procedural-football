@@ -30,6 +30,91 @@ fn live_match(seed: u64, settings: Settings) -> Result<Match, SimError> {
     Ok(game)
 }
 
+fn assert_penalty_setup_players_legal(game: &Match, awarded_to: Side) {
+    let attack_sign = game.attacking_sign(awarded_to);
+    let mark = Vec3::new(game.ball.position.x, game.ball.position.y, 0.0);
+    let defending_goalkeeper = Possession {
+        side: awarded_to.opponent(),
+        player_id: 0,
+    };
+    let kicker = game
+        .possession
+        .filter(|owner| owner.side == awarded_to)
+        .or_else(|| {
+            let team = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            team.iter()
+                .filter(|player| !player.sent_off)
+                .min_by(|first, second| {
+                    let first_offset =
+                        Vec3::new(first.position.x - mark.x, first.position.y - mark.y, 0.0);
+                    let second_offset =
+                        Vec3::new(second.position.x - mark.x, second.position.y - mark.y, 0.0);
+                    first_offset
+                        .length_squared()
+                        .total_cmp(&second_offset.length_squared())
+                        .then_with(|| first.id.cmp(&second.id))
+                })
+                .map(|player| Possession {
+                    side: awarded_to,
+                    player_id: player.id,
+                })
+        });
+    let field_half_length = game.settings.field_length * 0.5;
+    let field_half_width = game.settings.field_width * 0.5;
+
+    for player in game.home.iter().chain(game.away.iter()) {
+        let identity = Possession {
+            side: player.side,
+            player_id: player.id,
+        };
+        if player.sent_off || identity == defending_goalkeeper || Some(identity) == kicker {
+            continue;
+        }
+
+        assert!(
+            player.position.x.abs() <= field_half_length - 0.5 + 1.0e-3,
+            "active player {} {:?} left the pitch length margin: {:?}",
+            player.id,
+            player.side,
+            player.position
+        );
+        assert!(
+            player.position.y.abs() <= field_half_width - 0.5 + 1.0e-3,
+            "active player {} {:?} left the pitch width margin: {:?}",
+            player.id,
+            player.side,
+            player.position
+        );
+        assert!(
+            player.position.x * attack_sign <= mark.x * attack_sign + 1.0e-3,
+            "active player {} {:?} stood in front of the penalty mark: {:?}",
+            player.id,
+            player.side,
+            player.position
+        );
+        let offset = Vec3::new(player.position.x - mark.x, player.position.y - mark.y, 0.0);
+        assert!(
+            offset.length() >= 9.15 - 1.0e-3,
+            "active player {} {:?} is too close to the penalty mark: {:?}",
+            player.id,
+            player.side,
+            player.position
+        );
+        let distance_from_goal_line = field_half_length - player.position.x * attack_sign;
+        let inside_penalty_area = (0.0..=PENALTY_AREA_DEPTH).contains(&distance_from_goal_line)
+            && player.position.y.abs() <= PENALTY_AREA_HALF_WIDTH;
+        assert!(
+            !inside_penalty_area,
+            "active player {} {:?} remained in the penalty area: {:?}",
+            player.id, player.side, player.position
+        );
+    }
+}
+
 fn stage_missed_slide_foul(game: &mut Match, foul_x: f32) {
     let carrier = Possession {
         side: Side::Away,
@@ -5683,12 +5768,23 @@ fn penalty_goalkeeper_stays_on_goal_line_through_setup_for_both_sides_and_ends()
                 0.0,
                 game.ball.radius,
             );
+            for player in game.home.iter_mut().chain(game.away.iter_mut()) {
+                player.position = Vec3::new(penalty_spot.x + attack_sign * 2.0, 0.0, 0.0);
+                player.velocity = Vec3::ZERO;
+            }
+            let awarded_team = if awarded_to == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            awarded_team[9].position = Vec3::new(penalty_spot.x - attack_sign * 0.58, 0.0, 0.0);
             game.start_dead_ball_restart(
                 RestartKind::Penalty,
                 awarded_to,
                 penalty_spot,
                 Input::default(),
             );
+            assert_penalty_setup_players_legal(&game, awarded_to);
 
             let goal_line_x = -attack_sign * field_half_length;
             let lateral_limit = game.settings.goal_width * 0.5 - 0.5;
@@ -5705,6 +5801,7 @@ fn penalty_goalkeeper_stays_on_goal_line_through_setup_for_both_sides_and_ends()
                 game.step(Input::default()).expect("advance penalty setup");
                 twin.step(Input::default()).expect("repeat penalty setup");
                 assert_eq!(game.state_hash(), twin.state_hash());
+                assert_penalty_setup_players_legal(&game, awarded_to);
                 let goalkeeper_position = if defending_side == Side::Home {
                     game.home[0].position
                 } else {
@@ -5715,6 +5812,24 @@ fn penalty_goalkeeper_stays_on_goal_line_through_setup_for_both_sides_and_ends()
             }
             assert!(game.restart.is_none());
             assert!(game.pending_restart.is_some());
+            assert_penalty_setup_players_legal(&game, awarded_to);
+            let penalty_taker = game.possession.expect("assigned penalty taker");
+            assert_eq!(penalty_taker.side, awarded_to);
+            let taker_team = if awarded_to == Side::Home {
+                &game.home
+            } else {
+                &game.away
+            };
+            let taker_position = taker_team
+                .iter()
+                .find(|player| player.id == penalty_taker.player_id)
+                .expect("active assigned penalty taker")
+                .position;
+            assert_eq!(
+                taker_position,
+                Vec3::new(penalty_spot.x - attack_sign * 0.58, 0.0, 0.0),
+                "the assigned kicker remains behind the penalty mark"
+            );
 
             if awarded_to == Side::Home {
                 for _ in 0..3 {
@@ -5723,6 +5838,7 @@ fn penalty_goalkeeper_stays_on_goal_line_through_setup_for_both_sides_and_ends()
                     twin.step(Input::default())
                         .expect("repeat waiting for Home penalty release");
                     assert_eq!(game.state_hash(), twin.state_hash());
+                    assert_penalty_setup_players_legal(&game, awarded_to);
                     let goalkeeper_position = if defending_side == Side::Home {
                         game.home[0].position
                     } else {
