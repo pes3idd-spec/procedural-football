@@ -207,6 +207,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - While the released throw-in's tracked no-other-player-touch restriction is active, skip goal registration. Reuse the existing goal-line restart classifier: direct entry into the opponent's goal becomes a goal kick, while direct entry into the thrower's own goal becomes a corner. A recorded touch by another player clears the restriction, after which ordinary goal scoring applies.
 - Keep this rule on the existing touch-invalidation state rather than adding a second throw-in state variable. Regressions cover both teams and both goal ends, the correct restart and awarded team, and scoring after a recorded intervening touch. The result is limited by the simulator's recorded-touch coverage and does not imply full throw-in-law or interactive-gameplay acceptance.
 
+### M5 indirect-free-kick direct-goal restriction
+
+- Track the taker of every released indirect free kick until another player records a live touch. While active, suppress direct goals at either end: the existing goal-line classifier awards a goal kick for direct entry into the opponents' goal and a corner for direct entry into the taker's own goal. Clear the marker after another player's recorded touch or a dead-ball/kickoff transition, and include it in deterministic `state_hash`.
+- Keep this independent from the throw-in marker and apply it to all indirect-free-kick restarts. Regressions cover both teams, both field-direction states, both goal outcomes, the restart recipient, and scoring after a same-side or opponent touch. This is a bounded Law 13 goal-outcome rule, not full free-kick procedure, wall management, or interactive acceptance. Source: [IFAB Law 13 — Free Kicks](https://www.theifab.com/laws/latest/free-kicks/).
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
