@@ -256,6 +256,12 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - On corner setup, move active opponents who fall inside that radius to the 10.15 m boundary along their current inward radial direction; use the diagonal toward the pitch when a player is exactly at the flag. Reapply this after each movement update during the existing 60-tick countdown so the clearance holds through setup. Do not reposition the awarded team or sent-off players, and do not add a separate timer or state hash field.
 - The gameplay applies repositioning, not gradual movement or referee adjudication for a retake. Sources: [The FA / IFAB Law 17 — The Corner Kick (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-17---the-corner-kick) and [The FA / IFAB Law 1 — The Field of Play (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-1---the-field-of-play).
 
+### M5 free-kick opponent clearance
+
+- Apply Law 13 positioning to active opponents for both direct and indirect free kicks: keep them at least 9.15 m from the ball and outside the penalty area when the kick occurs inside it. Preserve the narrow own-goal-line-between-posts exception using the simulator's approximate player-position check.
+- Reuse the existing fixed 60-tick restart countdown and re-enforce placement after player movement each tick. Search 32 deterministic radial directions, starting at 9.15 m and increasing the radius by 0.25 m up to 32 m to find a pitch-bounded candidate. For direct free kicks, place the existing three-player wall first, then apply the shared clearance to active opponents; do not introduce new restart state.
+- This is deterministic repositioning rather than gradual movement. Leave the attacking-player 1 m clearance from a wall, offence/retake adjudication, and referee presentation out of this slice. Source: [The FA / IFAB Law 13 — Free Kicks (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-13---free-kicks).
+
 ### M5 kickoff own-goal restriction
 
 - For opening and second-half kickoffs, begin a separate own-goal marker when the taker makes the first recorded live touch. Suppress only a direct entry into that taker's own goal and let the existing goal-line classifier award the opponents a corner; a direct entry into the opponents' goal remains valid. Clear the marker after another player's recorded touch or a dead-ball/kickoff transition, and include it in `state_hash`.
