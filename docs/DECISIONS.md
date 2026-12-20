@@ -322,6 +322,12 @@ Use Conventional Commit messages and milestone-named feature branches with pull 
 The Windows workflows pin the official `actions/checkout` and `actions/upload-artifact` actions to major version `v7`. The release workflow uses the runner's installed GitHub CLI rather than an extra release action.
 
 
+### M5 penalty participant staging under Law 14
+
+- Before a penalty is kicked, preserve compliant active-player positions and deterministically reposition only non-kickers who violate a pre-kick location: at least 9.15 m from the mark, behind the mark in the awarded side's attacking direction, inside the field, and outside the penalty area. Exclude the assigned penalty taker and the defending goalkeeper, whose goal-line staging is handled separately. Reapply at restart setup, after player movement during the countdown, and after possession is assigned to the actual taker; add no match state or hash field.
+- Search 32 fixed directions at 0.25 m radial increments from 9.15 m through 32 m, retain a 0.5 m field-edge margin, and prefer at least 0.8 m between reserved positions. Preserve existing legal placements and choose the least-displacing candidate at the first radius with a suitably spaced location. This is deterministic staging rather than gradual movement or adjudication.
+- Tests cover Law 14 boundary conditions, both teams/ends, deterministic countdown enforcement, Home's pending-release wait, and preservation of the actual assigned taker. The source is [The FA / IFAB Law 14 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-14---the-penalty-kick). Detecting infringement, sanctions/retakes, and the remaining penalty/referee flow stay outside this slice.
+
 ### M5 penalty goalkeeper line staging
 
 - During a penalty restart, place the active defending goalkeeper on the defended goal-line plane and keep its lateral center within the existing 0.5 m post-clearance margin. Reapply the placement after player steering throughout the setup countdown; preserve the staged position while Home waits for the fresh release input. Use no additional match state, and allow normal movement again after the kick is released.
