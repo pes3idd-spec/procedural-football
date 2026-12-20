@@ -332,3 +332,8 @@ The Windows workflows pin the official `actions/checkout` and `actions/upload-ar
 
 - During a penalty restart, place the active defending goalkeeper on the defended goal-line plane and keep its lateral center within the existing 0.5 m post-clearance margin. Reapply the placement after player steering throughout the setup countdown; preserve the staged position while Home waits for the fresh release input. Use no additional match state, and allow normal movement again after the kick is released.
 - This deterministic projection covers only the goalkeeper's pre-kick line position. It does not model foot-level contact with the line, facing direction, encroachment by other players, a penalty-specific save model, or a keeper animation/IK; those remain open M5 work.
+
+### M5 penalty-award HUD notice
+
+- Detect the already-counted penalty event by comparing `MatchStats.penalties` across fixed steps, then reuse the existing 3.2-second referee-toast and whistle path. Give the static `PENALTY AWARDED` event priority after red/yellow cards and before offside and generic foul, so the more specific penalty notice wins over a same-step generic foul.
+- Keep this as a game-layer presentation change: do not add simulation state or alter the match hash, and do not imply that offence detection, penalty adjudication, sanctions/retakes, or the broader referee sequence are complete. The event label is deliberately generic rather than attributing a side not represented by the aggregate counter.
