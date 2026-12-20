@@ -216,6 +216,8 @@ pub struct Input {
     pub shoot: bool,
     /// Rising edge requests an emergency clearance; AI uses it at `ball_contact`.
     pub clear: bool,
+    /// Rising edge toggles the basic offside rule on or off.
+    pub offside_toggle: bool,
     /// Rising edge releases a pending set piece, indirect free kick, or direct free kick.
     pub restart_release: bool,
     /// Rising edge attempts a standing tackle against the current ball carrier.
@@ -396,6 +398,7 @@ pub struct Match {
     restart_release_latched: bool,
     tackle_latched: bool,
     slide_tackle_latched: bool,
+    offside_toggle_latched: bool,
     /// Damped spring grids for the positive-X and negative-X goal nets.
     pub nets: [GoalNet; 2],
     /// Match statistics.
@@ -501,6 +504,7 @@ impl Match {
             restart_release_latched: false,
             tackle_latched: false,
             slide_tackle_latched: false,
+            offside_toggle_latched: false,
             nets: [GoalNet::default(); 2],
             stats: Statistics::default(),
             phase: MatchPhase::FirstHalf,
@@ -707,7 +711,7 @@ impl Match {
     }
 
     fn is_offside_candidate(&self, player: Possession) -> bool {
-        if player.player_id >= u16::BITS as usize {
+        if !self.settings.offside_enabled || player.player_id >= u16::BITS as usize {
             return false;
         }
         self.offside_candidates[player.side.index()] & (1u16 << player.player_id) != 0
@@ -898,6 +902,14 @@ impl Match {
         self.tackle_latched = input.tackle;
         let slide_tackle_edge = input.slide_tackle && !self.slide_tackle_latched;
         self.slide_tackle_latched = input.slide_tackle;
+        let offside_toggle_edge = input.offside_toggle && !self.offside_toggle_latched;
+        self.offside_toggle_latched = input.offside_toggle;
+        if offside_toggle_edge {
+            self.settings.offside_enabled = !self.settings.offside_enabled;
+            if !self.settings.offside_enabled {
+                self.offside_candidates = [0; 2];
+            }
+        }
         if self.phase == MatchPhase::HalfTime && self.restart.is_none() {
             self.start_second_half(input);
         }
@@ -1124,6 +1136,7 @@ impl Match {
         add(&mut h, u64::from(self.restart_release_latched));
         add(&mut h, u64::from(self.tackle_latched));
         add(&mut h, u64::from(self.slide_tackle_latched));
+        add(&mut h, u64::from(self.offside_toggle_latched));
         if let Some(taker) = self.restart_taker {
             add(&mut h, 1);
             add(&mut h, taker.side.index() as u64);

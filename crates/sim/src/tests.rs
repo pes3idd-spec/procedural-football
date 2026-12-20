@@ -642,6 +642,7 @@ fn equal_seed_and_inputs_are_bitwise_deterministic() {
             pass: i % 59 == 0,
             shoot: i % 97 == 0,
             clear: false,
+            offside_toggle: false,
             restart_release: i % 239 == 0,
             switch_player: i % 211 == 0,
             tackle: false,
@@ -2038,6 +2039,40 @@ fn offside_candidate_is_snapshotted_at_pass_and_called_only_on_reception() {
     assert_eq!(game.stats.indirect_free_kicks, 1);
     assert_eq!(game.offside_candidates, [0; 2]);
     assert!(game.pending_pass.is_none());
+}
+
+#[test]
+fn offside_toggle_is_edge_latched_clears_candidates_and_hashes_state() {
+    let mut game = live_match(1064, quick()).expect("valid settings");
+    let receiver = stage_pass_for_offside(&mut game, Side::Home, 12.0, 10.0);
+    assert_ne!(game.offside_candidates[Side::Home.index()], 0);
+
+    let mut latched = game.clone();
+    latched.offside_toggle_latched = true;
+    assert_ne!(game.state_hash(), latched.state_hash());
+
+    let toggle = Input {
+        offside_toggle: true,
+        ..Input::default()
+    };
+    for _ in 0..2 {
+        game.step(toggle).expect("toggle offside once");
+    }
+    assert!(!game.settings.offside_enabled);
+    assert_eq!(game.offside_candidates, [0; 2]);
+
+    set_ball_for_receiver(&mut game, receiver);
+    game.resolve_player_ball_collisions(Input::default());
+    assert!(game.restart.is_none());
+    assert_eq!(game.possession, Some(receiver));
+    assert_eq!(game.stats.home_offsides, 0);
+
+    game.step(Input::default()).expect("release toggle key");
+    game.step(toggle).expect("toggle offside back on");
+    assert!(game.settings.offside_enabled);
+    let receiver = stage_pass_for_offside(&mut game, Side::Home, 12.0, 10.0);
+    assert_ne!(game.offside_candidates[Side::Home.index()], 0);
+    assert_eq!(receiver.side, Side::Home);
 }
 
 #[test]

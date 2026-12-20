@@ -16,6 +16,7 @@ The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the
 | Space | Pass |
 | J | Shoot |
 | K / L | Standing tackle / slide tackle |
+| O | Toggle the basic offside rule on or off |
 | R | Release a pending Home set piece or free kick (Away AI releases automatically) |
 | Left or right Shift | Sprint |
 | Tab | Switch controlled player |

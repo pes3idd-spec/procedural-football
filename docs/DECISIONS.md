@@ -278,6 +278,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Show a static 2D hand/forearm icon and the `REFEREE ARM UP` label beside the existing goalkeeper hand-control countdown only while the timer displays 1–5 seconds. Build both from procedural HUD geometry/pixel glyphs and reuse the current timer; add no referee simulation state or per-frame text formatting.
 - The user-visible cue represents the raised-hand warning described by [The FA / IFAB Law 12 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-12---fouls-and-misconduct), but remain explicit that it is not a 3D referee, animated arm, complete referee flow, or visual-acceptance evidence. This keeps the bounded HUD slice testable without implying the broader referee and animation requirements are complete.
 
+### M5 in-game offside toggle
+
+- Keep offside enabled by default and bind `O` to a rising-edge toggle. Sample the pressed state until key-up so the action survives a render frame with no fixed simulation step; the simulation latch turns it into one edge and prevents repeat toggles across later steps while held. Include the latch in `state_hash`. Disabling offside clears pass-time candidate masks immediately; re-enabling applies only to later passes.
+- Show a persistent `OFFSIDE: ON/OFF` HUD label and list the key in the control strip and README. This exposes only the existing basic pass-position/reception rule; it does not add broader offside adjudication or a referee sequence.
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices

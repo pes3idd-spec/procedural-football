@@ -253,7 +253,7 @@ impl Cli {
                     cli.screenshot = Some(PathBuf::from(path));
                 }
                 "--help" | "-h" => {
-                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, K tackle, L slide tackle, Shift sprint, Tab switch, R release restart, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
+                    println!("Procedural Football\n  --headless-sim --seed N --minutes M\n  --viewer\n  --screenshot out.png\nControls: WASD move, Space pass, J shoot, K tackle, L slide tackle, O toggle offside, Shift sprint, Tab switch, R release restart, C fly camera, F11 fullscreen, F3 diagnostics. Fly mode: WASD move, Q/E rise, arrows look.");
                     std::process::exit(0);
                 }
                 other => return Err(anyhow!("unknown option: {other}; use --help")),
@@ -616,6 +616,7 @@ impl GameApp {
             pass: self.pressed.contains(&KeyCode::Space),
             shoot: self.pressed.contains(&KeyCode::KeyJ),
             clear: false,
+            offside_toggle: self.pressed.contains(&KeyCode::KeyO),
             restart_release: self.pressed.contains(&KeyCode::KeyR),
             tackle: self.pressed.contains(&KeyCode::KeyK),
             slide_tackle: self.pressed.contains(&KeyCode::KeyL),
@@ -721,6 +722,19 @@ impl GameApp {
             &self.clock_text,
             [0.95, 0.79, 0.15, 1.0],
         );
+        let offside_label = offside_status_label(self.match_state.settings.offside_enabled);
+        let offside_label_width = offside_label.chars().count() as f32 * 6.0;
+        self.canvas.text(
+            ((w - offside_label_width) * 0.5).max(8.0),
+            42.0,
+            1.0,
+            offside_label,
+            if self.match_state.settings.offside_enabled {
+                [0.57, 0.89, 0.67, 1.0]
+            } else {
+                [0.96, 0.61, 0.43, 1.0]
+            },
+        );
         if let Some(label) = goalkeeper_hand_control_countdown_label(
             self.match_state.goalkeeper_hand_control_countdown_seconds(),
         ) {
@@ -768,7 +782,7 @@ impl GameApp {
         } else if self.viewer_mode {
             "MODEL CATALOG  18 VARIANTS  C FLY CAMERA  ESC PAUSE"
         } else {
-            "WASD MOVE  SPACE PASS  J SHOOT  K TACKLE  L SLIDE  R RESTART  SHIFT SPRINT  TAB SWITCH  C FLY  ESC PAUSE"
+            "WASD MOVE  SPACE PASS  J SHOOT  K TACKLE  L SLIDE  O OFFSIDE  R RESTART  SHIFT SPRINT  TAB SWITCH  C FLY  ESC PAUSE"
         };
         self.canvas
             .text(18.0, h - 30.0, 1.0, controls, [0.92, 0.94, 0.92, 1.0]);
@@ -1032,6 +1046,14 @@ impl ApplicationHandler for GameApp {
     }
 }
 
+fn offside_status_label(enabled: bool) -> &'static str {
+    if enabled {
+        "OFFSIDE: ON"
+    } else {
+        "OFFSIDE: OFF"
+    }
+}
+
 fn goalkeeper_hand_control_countdown_label(seconds: Option<u8>) -> Option<&'static str> {
     match seconds {
         Some(1) => Some("KEEPER HAND CONTROL: 1"),
@@ -1187,5 +1209,11 @@ mod tests {
             Some("KEEPER HAND CONTROL: 5")
         );
         assert_eq!(goalkeeper_hand_control_countdown_label(Some(6)), None);
+    }
+
+    #[test]
+    fn offside_hud_label_reports_both_toggle_states() {
+        assert_eq!(offside_status_label(true), "OFFSIDE: ON");
+        assert_eq!(offside_status_label(false), "OFFSIDE: OFF");
     }
 }
