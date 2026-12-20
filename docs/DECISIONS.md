@@ -227,6 +227,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - On a released goal kick, track its taker until another player records a live touch. A direct entry into the taker's own goal is not a goal; reuse the goal-line classifier to award a corner to the opponents. A direct entry into the opponents' goal remains valid. Clear the state after an intervening touch or a dead-ball/kickoff transition and include the active taker in `state_hash`.
 - Keep the marker independent of corner and free-kick restrictions, and only apply it to `GoalKick` releases. This is a bounded Law 16 outcome, not the full goal-kick procedure, penalty-area positioning, retakes or referee flow; touch attribution is limited to recorded contacts. Sources: [IFAB Law 16 — The Goal Kick](https://www.theifab.com/laws/latest/the-goal-kick/) and [The FA, IFAB Laws 2026–27, Law 16](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-16---the-goal-kick).
 
+### M5 kickoff own-goal restriction
+
+- For opening and second-half kickoffs, begin a separate own-goal marker when the taker makes the first recorded live touch. Suppress only a direct entry into that taker's own goal and let the existing goal-line classifier award the opponents a corner; a direct entry into the opponents' goal remains valid. Clear the marker after another player's recorded touch or a dead-ball/kickoff transition, and include it in `state_hash`.
+- Keep the direct-goal marker separate from `kickoff_taker`, which tracks the first touch for the distinct double-touch rule. This implements only the bounded Law 8 direct-goal outcome; unrecorded contacts remain outside the rule model. Source: [The FA, IFAB Laws 2026–27, Law 8 — The Start and Restart of Play](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-8---the-start-and-restart-of-play).
+
 The release profile is optimized with fat LTO, one codegen unit and stripped symbols. Windows release packaging is gated on green Windows CI. No v1.0 tag is appropriate until the original acceptance criteria are met; the pipeline can publish a prerelease after the M0 baseline is validated.
 
 ## Workflow choices
