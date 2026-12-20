@@ -20,6 +20,9 @@ const AI_PASS_PRESSURE_DISTANCE: f32 = 5.5;
 const AI_CLEAR_PRESSURE_DISTANCE: f32 = 3.0;
 const AI_CLEAR_SPEED: f32 = 22.0;
 const AI_CLEAR_LIFT: f32 = 4.0;
+const AI_OFF_BALL_RUN_GOAL_RANGE: f32 = 32.0;
+const AI_OFF_BALL_RUN_LEAD: f32 = 5.0;
+const AI_OFF_BALL_RUN_CLEARANCE: f32 = 0.5;
 
 /// Event-timed pass, shot, or emergency clearance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +199,14 @@ impl Match {
         let home_attack_sign = self.attacking_sign(Side::Home);
         let away_attack_sign = self.attacking_sign(Side::Away);
         let possession = self.possession;
+        let home_offside_line = ai_offside_line_progress(&self.away, ball_pos.x, home_attack_sign);
+        let away_offside_line = ai_offside_line_progress(&self.home, ball_pos.x, away_attack_sign);
+        let home_off_ball_runner = possession
+            .filter(|owner| owner.side == Side::Home && owner.player_id != 0)
+            .and_then(|owner| ai_off_ball_runner(&self.home, owner.player_id, home_attack_sign));
+        let away_off_ball_runner = possession
+            .filter(|owner| owner.side == Side::Away && owner.player_id != 0)
+            .and_then(|owner| ai_off_ball_runner(&self.away, owner.player_id, away_attack_sign));
         for (team_side, team, attack_sign) in [
             (Side::Home, &mut self.home, home_attack_sign),
             (Side::Away, &mut self.away, away_attack_sign),
@@ -233,14 +244,33 @@ impl Match {
                             goalkeeper_rush_allowed,
                         )
                     } else {
-                        ai_target(
-                            player,
-                            ball_pos,
-                            length,
-                            attack_sign,
-                            primary_chaser == Some(player.id)
-                                || team_ball_carrier == Some(player.id),
-                        )
+                        let pursues_ball = primary_chaser == Some(player.id)
+                            || team_ball_carrier == Some(player.id);
+                        let off_ball_runner = if team_side == Side::Home {
+                            home_off_ball_runner
+                        } else {
+                            away_off_ball_runner
+                        };
+                        let offside_line = if team_side == Side::Home {
+                            home_offside_line
+                        } else {
+                            away_offside_line
+                        };
+                        let support_target =
+                            ai_target(player, ball_pos, length, attack_sign, pursues_ball);
+                        if !pursues_ball && off_ball_runner == Some(player.id) {
+                            ai_off_ball_run_target(
+                                player,
+                                ball_pos,
+                                length,
+                                width,
+                                attack_sign,
+                                offside_line,
+                            )
+                            .unwrap_or(support_target)
+                        } else {
+                            support_target
+                        }
                     };
                     let delta = target - player.position;
                     let sprinting = player.id != 0
@@ -686,6 +716,65 @@ pub(super) fn ai_target(
         target.x += attack_sign * 0.5;
         target
     }
+}
+
+pub(super) fn ai_off_ball_runner(
+    team: &[Player],
+    carrier_id: usize,
+    attack_sign: f32,
+) -> Option<usize> {
+    team.iter()
+        .filter(|player| player.id >= 8 && player.id != carrier_id && !player.sent_off)
+        .max_by(|left, right| {
+            (left.home_position.x * attack_sign)
+                .total_cmp(&(right.home_position.x * attack_sign))
+                .then_with(|| right.id.cmp(&left.id))
+        })
+        .map(|player| player.id)
+}
+
+fn ai_offside_line_progress(defenders: &[Player], ball_x: f32, attack_sign: f32) -> f32 {
+    let mut last_defender = f32::NEG_INFINITY;
+    let mut second_last_defender = f32::NEG_INFINITY;
+    for defender in defenders.iter().filter(|player| !player.sent_off) {
+        let progress = defender.position.x * attack_sign;
+        if progress > last_defender {
+            second_last_defender = last_defender;
+            last_defender = progress;
+        } else if progress > second_last_defender {
+            second_last_defender = progress;
+        }
+    }
+    (ball_x * attack_sign).max(second_last_defender)
+}
+
+pub(super) fn ai_off_ball_run_target(
+    player: &Player,
+    ball: Vec3,
+    field_length: f32,
+    field_width: f32,
+    attack_sign: f32,
+    offside_line: f32,
+) -> Option<Vec3> {
+    let half_length = field_length * 0.5;
+    let ball_progress = ball.x * attack_sign;
+    let goal_distance = half_length - ball_progress;
+    if ball_progress <= 0.0 || goal_distance > AI_OFF_BALL_RUN_GOAL_RANGE {
+        return None;
+    }
+
+    let current_progress = player.position.x * attack_sign;
+    let target_progress = (ball_progress + AI_OFF_BALL_RUN_LEAD)
+        .min(offside_line - AI_OFF_BALL_RUN_CLEARANCE)
+        .min(half_length - 0.5);
+    if target_progress <= current_progress + 0.5 {
+        return None;
+    }
+
+    let half_width = field_width * 0.5;
+    let target_y =
+        (player.home_position.y * 0.6 + ball.y * 0.4).clamp(-half_width + 0.5, half_width - 0.5);
+    Some(Vec3::new(attack_sign * target_progress, target_y, 0.0))
 }
 
 #[cfg(test)]

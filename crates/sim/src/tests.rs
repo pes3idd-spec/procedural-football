@@ -3079,6 +3079,125 @@ fn ai_primary_chaser_respects_team_possession_and_human_control() {
 }
 
 #[test]
+fn ai_off_ball_runner_selects_most_advanced_active_forward() {
+    let mut game = live_match(139, quick()).expect("valid settings");
+    for attack_sign in [1.0, -1.0] {
+        let team = &mut game.away;
+        for player in team.iter_mut() {
+            player.home_position.x = 0.0;
+        }
+        team[8].home_position.x = attack_sign * 6.0;
+        team[9].home_position.x = attack_sign * 8.0;
+        team[10].home_position.x = attack_sign * 7.0;
+        assert_eq!(
+            gameplay::ai_off_ball_runner(team, team[3].id, attack_sign),
+            Some(team[9].id)
+        );
+        team[9].sent_off = true;
+        assert_eq!(
+            gameplay::ai_off_ball_runner(team, team[3].id, attack_sign),
+            Some(team[10].id)
+        );
+        assert_eq!(
+            gameplay::ai_off_ball_runner(team, team[10].id, attack_sign),
+            Some(team[8].id)
+        );
+        team[9].sent_off = false;
+    }
+}
+
+#[test]
+fn ai_off_ball_run_target_is_forward_but_stays_onside_and_within_field() {
+    let game = live_match(140, quick()).expect("valid settings");
+    for attack_sign in [1.0, -1.0] {
+        let mut runner = game.home[9].clone();
+        runner.position = Vec3::new(attack_sign * 10.0, 2.0, 0.0);
+        runner.home_position.y = 4.0;
+        let ball = Vec3::new(attack_sign * 22.0, -2.0, game.ball.radius);
+        let target = gameplay::ai_off_ball_run_target(
+            &runner,
+            ball,
+            game.settings.field_length,
+            game.settings.field_width,
+            attack_sign,
+            24.0,
+        )
+        .expect("attacking-third support run");
+        assert!(target.x * attack_sign > ball.x * attack_sign);
+        assert!(target.x * attack_sign <= 24.0 - 0.5 + 1.0e-5);
+        assert!(target.y.abs() <= game.settings.field_width * 0.5 - 0.5);
+
+        let near_goal = Vec3::new(attack_sign * 46.0, 0.0, game.ball.radius);
+        let boundary_target = gameplay::ai_off_ball_run_target(
+            &runner,
+            near_goal,
+            game.settings.field_length,
+            game.settings.field_width,
+            attack_sign,
+            60.0,
+        )
+        .expect("near-goal run stays within pitch");
+        assert!(boundary_target.x.abs() <= game.settings.field_length * 0.5 - 0.5 + 1.0e-5);
+
+        let defensive_half = Vec3::new(-attack_sign * 1.0, 0.0, game.ball.radius);
+        assert!(gameplay::ai_off_ball_run_target(
+            &runner,
+            defensive_half,
+            game.settings.field_length,
+            game.settings.field_width,
+            attack_sign,
+            24.0,
+        )
+        .is_none());
+    }
+}
+
+#[test]
+fn ai_moves_one_support_forward_ahead_of_ball_without_crossing_offside_line() {
+    for (seed, side) in [(141, Side::Away), (142, Side::Home)] {
+        let mut game = live_match(seed, quick()).expect("valid settings");
+        let attack_sign = game.attacking_sign(side);
+        let ball = Vec3::new(attack_sign * 12.0, 0.0, game.ball.radius);
+        game.ball.position = ball;
+        game.possession = Some(Possession { side, player_id: 7 });
+        game.controlled_player = 7;
+
+        let (attackers, defenders) = if side == Side::Home {
+            (&mut game.home, &mut game.away)
+        } else {
+            (&mut game.away, &mut game.home)
+        };
+        for player in attackers.iter_mut() {
+            player.position = Vec3::new(attack_sign * 5.0, 0.0, 0.0);
+            player.home_position.x = 0.0;
+        }
+        attackers[7].position = Vec3::new(ball.x, 0.0, 0.0);
+        attackers[8].home_position.x = attack_sign * 6.0;
+        attackers[9].home_position.x = attack_sign * 8.0;
+        attackers[10].home_position.x = attack_sign * 7.0;
+        attackers[9].position = Vec3::new(attack_sign * 8.0, 0.0, 0.0);
+
+        for player in defenders.iter_mut() {
+            player.position = Vec3::new(attack_sign * 5.0, 0.0, 0.0);
+        }
+        defenders[0].position.x = attack_sign * 40.0;
+        defenders[1].position.x = attack_sign * 30.0;
+        defenders[2].position.x = attack_sign * 24.0;
+
+        game.update_players(Input::default());
+
+        let runner = if side == Side::Home {
+            &game.home[9]
+        } else {
+            &game.away[9]
+        };
+        assert!(runner.velocity.x * attack_sign > 0.0);
+        assert!(runner.position.x * attack_sign > 8.0);
+        assert!(runner.position.x * attack_sign <= 30.0);
+    }
+}
+
+#[test]
 fn goalkeeper_targets_defending_goal_and_predicts_shot_crossing_for_both_sides() {
     let game = live_match(123, quick()).expect("valid settings");
     let home = gameplay::goalkeeper_target(
