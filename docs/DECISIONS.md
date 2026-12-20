@@ -227,6 +227,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - On a released goal kick, track its taker until another player records a live touch. A direct entry into the taker's own goal is not a goal; reuse the goal-line classifier to award a corner to the opponents. A direct entry into the opponents' goal remains valid. Clear the state after an intervening touch or a dead-ball/kickoff transition and include the active taker in `state_hash`.
 - Keep the marker independent of corner and free-kick restrictions, and only apply it to `GoalKick` releases. This is a bounded Law 16 outcome, not the full goal-kick procedure, penalty-area positioning, retakes or referee flow; touch attribution is limited to recorded contacts. Sources: [IFAB Law 16 — The Goal Kick](https://www.theifab.com/laws/latest/the-goal-kick/) and [The FA, IFAB Laws 2026–27, Law 16](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-16---the-goal-kick).
 
+### M5 goal-kick opponent positioning slice
+
+- At goal-kick setup, place active opponents outside the penalty area by at least 0.5 m beyond its current boundary toward midfield; reapply this placement after each movement update during the 60-tick countdown. Derive the defended goal direction from current side switching, and leave the awarded team, sent-off players, and the existing restart countdown unchanged.
+- This is a bounded implementation of the opponent-position requirement in [The FA / IFAB Law 16 (2026–27)](https://www.thefa.com/football-rules-governance/lawsandrules/laws/football-11-11/law-16---the-goal-kick). It does not model the exception for an opponent who had no time to leave, or retake the kick if an opponent touches/challenges for the ball before it is in play; the current restart countdown has no such pre-play contact adjudication.
+
 ### M5 kickoff own-goal restriction
 
 - For opening and second-half kickoffs, begin a separate own-goal marker when the taker makes the first recorded live touch. Suppress only a direct entry into that taker's own goal and let the existing goal-line classifier award the opponents a corner; a direct entry into the opponents' goal remains valid. Clear the marker after another player's recorded touch or a dead-ball/kickoff transition, and include it in `state_hash`.
