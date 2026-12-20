@@ -376,7 +376,13 @@ Add no persistent simulation state or crate dependency; test candidate eligibili
 
 ### M5 complementary second support runner
 
-Extend the existing single support run to allow one secondary runner from the remaining active, non-dismissed forwards with roster IDs 8–10, excluding the carrier and primary runner. Select the primary exactly as before (most advanced formation anchor in the current attack direction); select the secondary by greatest lateral separation from the primary's formation anchor, requiring at least 2.0 m separation, then prefer greater forward anchor progress and lower stable roster ID for ties. Give both selected players the existing 5 m forward lead, 32 m attacking-range limit, and 0.5 m offside clearance; do not add persistent state or dependencies. This adds only a two-player support pair, not coordinated 11-player tactical runs.
+Extend the existing single support run to allow one secondary runner from the remaining active, non-dismissed forwards with roster IDs 8–10, excluding the carrier and primary runner. Select the primary exactly as before (most advanced formation anchor in the current attack direction); select the secondary by greatest lateral separation from that anchor, requiring at least 2.0 m separation, then prefer greater forward anchor progress and lower stable roster ID for ties. Give both selected players the existing 5 m forward lead, 32 m attacking-range limit, and 0.5 m offside clearance; do not add persistent state or dependencies. This adds only a two-player support pair, not coordinated 11-player tactical runs.
+
+### M5 AI goalkeeper distribution after a hand catch
+
+- Reuse the existing explicit low/high catch and eight-second hand-control state; do not treat foot possession as a hand catch. For a keeper owned by AI (including Home's keeper while the user controls another player), hold the ball at a 1.6 m hand-height proxy, then release after 0.5 s with an overarm-style trajectory toward the eligible receiver chosen by the existing deterministic AI pass evaluator. Use 16 m/s planar speed and 4.5 m/s upward speed; retain the evaluator's onside/lane/receiver-space scoring and stable tie-breaking.
+- Record the release through the shared live-touch path, clear possession/hand control, and set the existing pending-pass and offside-candidate state for the keeper. Reuse hashed hand-control ticks for the delay; add no persistent state or dependency. Do not override a Home goalkeeper currently controlled by the user.
+- Test the delay boundary, both defending directions, AI-controlled Home and Away keepers, user-control exclusion, receiver/offside selection, touch/pass bookkeeping and deterministic continuation. This is simulation behavior only: no rendered overarm animation, arm IK, user-triggered keeper throw or complete goalkeeper distribution model is added.
 
 ### M5 simulation-only goalkeeper dive response
 
