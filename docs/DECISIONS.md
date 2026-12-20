@@ -97,6 +97,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Evaluate five deterministic lateral goal points at fractions `[-0.72, -0.36, 0.0, 0.36, 0.72]` of the usable half-width. Score each by the nearest active defender's planar distance to the ball-to-target segment, capped at 20 m, plus a small 0.15 centrality preference; ignore sent-off defenders and use a stable lateral tie-break. Preserve the center target for the human-controlled Home player; AI-controlled shots, including non-controlled Home players, use the open-lane choice.
 - This is a geometric shot-placement heuristic, not a goalkeeper reach/reaction model, shot-power/trajectory optimizer, or calibrated utility score. The five sample points and center bonus are deterministic initial balance choices.
 
+### M5 Away AI penalty targeting
+
+- For an Away AI penalty, aim at a point on the goal plane one quarter of the full goal width from center, on the lateral side opposite active Home goalkeeper ID 0. A centered or unavailable goalkeeper deterministically selects positive world Y. Preserve the existing 27 m/s horizontal and 1.5 m/s upward launch; human-controlled Home penalties continue to use the player's lateral movement input.
+- This is a narrow deterministic placement rule using only the goalkeeper's current lateral coordinate. The at-least-0.5 m margin from post centers and centered-keeper tie-break are initial choices; there is no keeper anticipation/reaction or reach model, shooter-stat adjustment, or trajectory optimization.
+
 ### M5 goalkeeper loose-ball rush
 
 - During live play, let an AI goalkeeper target the ball's ground projection only when no player controls it, no restart or pending restart exists, and no goal pause is active. The ball must be in the goalkeeper's penalty area (16.5 m depth, 20.15 m half-width), at or below 0.72 m, and moving at 8 m/s or less; existing AI acceleration, pace and stamina handling still determine the approach.

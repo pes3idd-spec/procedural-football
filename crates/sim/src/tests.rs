@@ -5746,6 +5746,103 @@ fn slide_tackle_inside_penalty_area_awards_and_releases_a_penalty_in_both_direct
 }
 
 #[test]
+fn away_ai_penalty_targets_the_side_opposite_the_goalkeeper_for_both_ends() {
+    let keeper_cases = [(1.5, -1.0), (-1.5, 1.0), (0.0, 1.0)];
+    let mut seed = 2310;
+    for switched_ends in [false, true] {
+        for (goalkeeper_y, expected_lateral_sign) in keeper_cases {
+            let mut game = live_match(seed, quick()).expect("valid settings");
+            seed += 1;
+            game.switched_ends = switched_ends;
+            let attack_sign = game.attacking_sign(Side::Away);
+            let field_half_length = game.settings.field_length * 0.5;
+            let penalty_spot = Vec3::new(
+                attack_sign * (field_half_length - 11.0),
+                0.0,
+                game.ball.radius,
+            );
+            game.home[0].position = Vec3::new(-attack_sign * field_half_length, goalkeeper_y, 0.0);
+            let taker = Possession {
+                side: Side::Away,
+                player_id: 9,
+            };
+            game.away[taker.player_id].position =
+                Vec3::new(penalty_spot.x - attack_sign * 0.58, 0.0, 0.0);
+            game.pending_restart = Some(RestartState {
+                kind: RestartKind::Penalty,
+                awarded_to: Side::Away,
+                position: penalty_spot,
+                ticks_remaining: 0,
+            });
+            game.possession = Some(taker);
+            game.last_touch = Some(taker);
+            game.ball.position = penalty_spot;
+            game.restart_release_latched = false;
+            let mut twin = game.clone();
+
+            game.step(Input::default())
+                .expect("Away AI releases the penalty");
+            twin.step(Input {
+                movement: Vec3::Y,
+                ..Input::default()
+            })
+            .expect("Away AI ignores Home aim input");
+
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.last_touch, Some(taker));
+            assert!(game.possession.is_none());
+            assert!(game.ball.velocity.x * attack_sign > 0.0);
+            assert_eq!(game.ball.velocity.y.signum(), expected_lateral_sign);
+            assert!((game.ball.velocity.z - 1.5).abs() < 1.0e-6);
+            let horizontal_speed =
+                Vec3::new(game.ball.velocity.x, game.ball.velocity.y, 0.0).length();
+            assert!((horizontal_speed - 27.0).abs() < 1.0e-4);
+        }
+    }
+}
+
+#[test]
+fn home_penalty_kick_keeps_manual_lateral_aim() {
+    for (aim_sign, expected_lateral_sign) in [(-1.0, -1.0), (1.0, 1.0)] {
+        let mut game = live_match(2320, quick()).expect("valid settings");
+        let attack_sign = game.attacking_sign(Side::Home);
+        let field_half_length = game.settings.field_length * 0.5;
+        let penalty_spot = Vec3::new(
+            attack_sign * (field_half_length - 11.0),
+            0.0,
+            game.ball.radius,
+        );
+        let taker = Possession {
+            side: Side::Home,
+            player_id: game.home[game.controlled_player].id,
+        };
+        game.home[taker.player_id].position =
+            Vec3::new(penalty_spot.x - attack_sign * 0.58, 0.0, 0.0);
+        game.pending_restart = Some(RestartState {
+            kind: RestartKind::Penalty,
+            awarded_to: Side::Home,
+            position: penalty_spot,
+            ticks_remaining: 0,
+        });
+        game.possession = Some(taker);
+        game.last_touch = Some(taker);
+        game.ball.position = penalty_spot;
+        game.restart_release_latched = false;
+
+        game.step(Input {
+            movement: Vec3::Y * aim_sign,
+            restart_release: true,
+            ..Input::default()
+        })
+        .expect("Home releases the manually aimed penalty");
+
+        assert!(game.ball.velocity.x * attack_sign > 0.0);
+        assert_eq!(game.ball.velocity.y.signum(), expected_lateral_sign);
+        assert_eq!(game.last_touch, Some(taker));
+    }
+}
+
+#[test]
 fn penalty_goalkeeper_stays_on_goal_line_through_setup_for_both_sides_and_ends() {
     for (side_index, awarded_to) in [Side::Home, Side::Away].into_iter().enumerate() {
         for (end_index, switched_ends) in [false, true].into_iter().enumerate() {

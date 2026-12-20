@@ -368,9 +368,12 @@ impl Match {
                 (restart.position, direction, 22.0, 5.0)
             }
             RestartKind::Penalty => {
-                let direction =
+                let direction = if owner.side == Side::Away {
+                    self.away_penalty_kick_direction(restart.position, attack_sign)
+                } else {
                     Vec3::new(attack_sign, input.movement.y.clamp(-1.0, 1.0) * 0.25, 0.0)
-                        .normalize();
+                        .normalize()
+                };
                 (restart.position, direction, 27.0, 1.5)
             }
             RestartKind::KickOff => return,
@@ -601,6 +604,23 @@ impl Match {
         } else {
             Vec3::X * attack_sign
         }
+    }
+
+    fn away_penalty_kick_direction(&self, from: Vec3, attack_sign: f32) -> Vec3 {
+        let goalkeeper_y = self
+            .home
+            .iter()
+            .find(|player| player.id == 0 && !player.sent_off)
+            .map_or(0.0, |goalkeeper| goalkeeper.position.y);
+        let target_side = if goalkeeper_y > 0.0 { -1.0 } else { 1.0 };
+        let half_goal_width = self.settings.goal_width * 0.5;
+        let target_offset = (half_goal_width * 0.5).min((half_goal_width - 0.5).max(0.0));
+        let target = Vec3::new(
+            attack_sign * self.settings.field_length * 0.5,
+            target_side * target_offset,
+            0.0,
+        );
+        Vec3::new(target.x - from.x, target.y - from.y, 0.0).normalize_or_zero()
     }
 }
 
