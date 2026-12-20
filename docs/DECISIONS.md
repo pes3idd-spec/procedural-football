@@ -132,6 +132,11 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 - Prioritize the existing shot rule for an AI outfielder within 22 m of goal and within 16 m of the pitch center. Outside that shot zone, let a non-goalkeeper retain possession and continue toward the attacking goal when no active opponent is within 5.5 m; request the existing event-timed pass when an active opponent is at or inside that planar distance. Keep AI goalkeepers on the existing distribution path instead of dribbling.
 - This is a single deterministic pressure threshold, not utility AI. It does not score dribble lanes, body orientation, support runs, formations, tactical transitions, difficulty or passing options against the pressure state. The 5.5 m threshold is an initial playability choice, not calibrated balance data.
 
+### M5 low-stamina AI carrier pass
+
+- Preserve shot priority and emergency-clear behavior. Outside those cases, when an AI-controlled non-goalkeeper carrier has stamina at or below 0.30, request the existing event-timed pass only if the shared offside-candidate filter finds at least one active teammate eligible to receive; otherwise retain the current carry/pass decision. Existing pressure-triggered passes remain unchanged, and human-controlled Home players and goalkeepers do not gain this new decision.
+- The inclusive 0.30 threshold is a bounded first-pass heuristic, not calibrated fatigue utility. Reuse the existing pass target scoring, `ball_contact` event, offside candidate handling and state-hashed stamina; add no new state or dependency. This does not model team energy, tactical substitution, pass success probability or full utility AI.
+
 ### M5 AI emergency clearance
 
 - Preserve the existing shot priority, then let a non-goalkeeper AI carrier clear only when it is within its own penalty area (`0..=16.5 m` from its own goal line and `|y| <= 20.15 m`) and an active opponent is within 3.0 m. Outside those conditions, keep the existing 5.5 m pass/carry rule; goalkeepers continue to distribute.
