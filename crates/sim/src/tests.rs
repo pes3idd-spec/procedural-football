@@ -3942,7 +3942,12 @@ fn goalkeeper_lateral_reach_blocks_near_side_shots_for_both_ends() {
 
 #[test]
 fn goalkeeper_lateral_reach_does_not_block_shots_beyond_its_envelope() {
-    for (seed, keeper_side) in [(136, Side::Home), (137, Side::Away)] {
+    for (seed, keeper_side, lateral_offset, ball_height) in [
+        (136, Side::Home, 1.05, 1.20),
+        (137, Side::Away, 1.05, 1.20),
+        (138, Side::Home, 0.85, 1.60),
+        (139, Side::Away, 0.85, 1.60),
+    ] {
         let mut game = live_match(seed, quick()).expect("valid settings");
         let goal_direction = -game.attacking_sign(keeper_side);
         let goal_line_x = goal_direction * game.settings.field_length * 0.5;
@@ -3957,8 +3962,9 @@ fn goalkeeper_lateral_reach_does_not_block_shots_beyond_its_envelope() {
                 game.away[0].velocity = Vec3::ZERO;
             }
         }
-        game.ball.position =
-            keeper_position - Vec3::X * goal_direction * 0.35 + Vec3::Y * 1.05 + Vec3::Z * 1.20;
+        game.ball.position = keeper_position - Vec3::X * goal_direction * 0.35
+            + Vec3::Y * lateral_offset
+            + Vec3::Z * ball_height;
         game.ball.velocity = Vec3::X * goal_direction * 24.0;
         game.ball.spin = Vec3::ZERO;
         game.possession = None;
