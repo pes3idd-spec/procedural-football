@@ -1,6 +1,6 @@
 //! Ball integration, goal-frame contact, and swept scoring logic.
 
-use super::Match;
+use super::{Input, Match, Possession, Side};
 use glam::Vec3;
 
 const GOAL_FRAME_RADIUS: f32 = 0.06;
@@ -10,9 +10,33 @@ const MAGNUS_COEFFICIENT: f32 = 0.0003;
 const AIR_SPIN_DECAY: f32 = 0.08;
 const GOAL_NET_DEPTH: f32 = 2.2;
 const NET_RESTITUTION: f32 = 0.10;
+const GOALKEEPER_BODY_RADIUS: f32 = 0.42;
+const GOALKEEPER_BODY_BOTTOM: f32 = 0.35;
+const GOALKEEPER_BODY_TOP: f32 = 1.85;
+const GOALKEEPER_LATERAL_REACH_HALF_WIDTH: f32 = 0.70;
+const GOALKEEPER_LATERAL_REACH_HEIGHT: f32 = 1.20;
+const GOALKEEPER_LATERAL_REACH_RADIUS: f32 = 0.14;
+const GOALKEEPER_DIVE_MAX_LATERAL_REACH: f32 = 1.25;
+const GOALKEEPER_DIVE_MIN_HEIGHT: f32 = 0.25;
+const GOALKEEPER_DIVE_MAX_HEIGHT: f32 = 2.25;
+const GOALKEEPER_DIVE_CONTACT_RADIUS: f32 = 0.14;
+const GOALKEEPER_DIVE_PLANE_OFFSET: f32 = 0.12;
+const MIN_GOALKEEPER_SAVE_SPEED: f32 = 8.0;
+const GOALKEEPER_SAVE_RESTITUTION: f32 = 0.35;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BoundaryExit {
+    Touchline { positive_y: bool, crossing: Vec3 },
+    GoalLine { positive_x: bool, crossing: Vec3 },
+}
 
 impl Match {
-    pub(super) fn update_ball(&mut self, dt: f32, previous_position: Vec3) {
+    pub(super) fn update_ball(
+        &mut self,
+        dt: f32,
+        previous_position: Vec3,
+        input: Input,
+    ) -> Option<BoundaryExit> {
         let field_x = self.settings.field_length * 0.5;
         let field_y = self.settings.field_width * 0.5;
         let goal_half_width = self.settings.goal_width * 0.5;
@@ -74,38 +98,6 @@ impl Match {
                 self.ball.velocity.z = 0.0;
             }
         }
-        if self.ball.position.y.abs() > field_y - ball_radius {
-            let normal = Vec3::new(0.0, -self.ball.position.y.signum(), 0.0);
-            self.ball.position.y = self
-                .ball
-                .position
-                .y
-                .clamp(-field_y + ball_radius, field_y - ball_radius);
-            apply_contact_impulse(
-                &mut self.ball.velocity,
-                &mut self.ball.spin,
-                normal,
-                ball_radius,
-                0.72,
-            );
-        }
-        if self.ball.position.x.abs() > field_x - ball_radius
-            && (self.ball.position.y.abs() > goal_half_width || self.ball.position.z > goal_height)
-        {
-            let normal = Vec3::new(-self.ball.position.x.signum(), 0.0, 0.0);
-            self.ball.position.x = self
-                .ball
-                .position
-                .x
-                .clamp(-field_x + ball_radius, field_x - ball_radius);
-            apply_contact_impulse(
-                &mut self.ball.velocity,
-                &mut self.ball.spin,
-                normal,
-                ball_radius,
-                0.68,
-            );
-        }
         let max_speed = 35.0;
         if self.ball.velocity.length() > max_speed {
             self.ball.velocity = self.ball.velocity.normalize() * max_speed;
@@ -115,7 +107,182 @@ impl Match {
             self.ball.spin = self.ball.spin.normalize() * max_spin;
         }
         self.ball.position.z = self.ball.position.z.clamp(ball_radius, goal_height + 15.0);
+        if self.resolve_goalkeeper_save(previous_position, input) && self.restart.is_some() {
+            return None;
+        }
         self.resolve_goal_net_contact(previous_position);
+        find_out_of_play_crossing(
+            previous_position,
+            self.ball.position,
+            field_x,
+            field_y,
+            ball_radius,
+        )
+    }
+
+    fn resolve_goalkeeper_save(&mut self, previous_position: Vec3, input: Input) -> bool {
+        if self.goal_pause > 0 {
+            self.goalkeeper_dive_reaction_ticks = [None; 2];
+            return false;
+        }
+
+        for side in [Side::Home, Side::Away] {
+            let goal_direction = -self.attacking_sign(side);
+            if self.ball.velocity.x * goal_direction <= MIN_GOALKEEPER_SAVE_SPEED {
+                self.goalkeeper_dive_reaction_ticks[side.index()] = None;
+                continue;
+            }
+            let goal_line_x = goal_direction * self.settings.field_length * 0.5;
+            let on_target = predicted_goal_intercept(
+                self.ball.position,
+                self.ball.velocity,
+                goal_line_x,
+                self.settings.goal_width * 0.5,
+                self.settings.goal_height,
+                self.ball.radius,
+            )
+            .is_some();
+            let dive_ready = self.advance_goalkeeper_dive_response(side, on_target);
+            let keeper_position = match side {
+                Side::Home => &self.home,
+                Side::Away => &self.away,
+            }
+            .iter()
+            .find(|keeper| keeper.id == 0 && !keeper.sent_off)
+            .map(|keeper| keeper.position);
+            let Some(keeper_position) = keeper_position else {
+                continue;
+            };
+            if (previous_position.x - keeper_position.x) * goal_direction > 0.0 {
+                continue;
+            }
+
+            let capsule_start = keeper_position + Vec3::Z * GOALKEEPER_BODY_BOTTOM;
+            let capsule_end = keeper_position + Vec3::Z * GOALKEEPER_BODY_TOP;
+            let lateral_reach_start = keeper_position
+                + Vec3::new(
+                    0.0,
+                    -GOALKEEPER_LATERAL_REACH_HALF_WIDTH,
+                    GOALKEEPER_LATERAL_REACH_HEIGHT,
+                );
+            let lateral_reach_end = keeper_position
+                + Vec3::new(
+                    0.0,
+                    GOALKEEPER_LATERAL_REACH_HALF_WIDTH,
+                    GOALKEEPER_LATERAL_REACH_HEIGHT,
+                );
+            let mut selected_contact: Option<(Vec3, Vec3, f32, f32)> = None;
+            for (contact_start, contact_end, combined_radius) in [
+                (
+                    capsule_start,
+                    capsule_end,
+                    self.ball.radius + GOALKEEPER_BODY_RADIUS,
+                ),
+                (
+                    lateral_reach_start,
+                    lateral_reach_end,
+                    self.ball.radius + GOALKEEPER_LATERAL_REACH_RADIUS,
+                ),
+            ] {
+                let (_, _, closest_ball, closest_keeper) = closest_segment_points(
+                    previous_position,
+                    self.ball.position,
+                    contact_start,
+                    contact_end,
+                );
+                let separation = closest_ball - closest_keeper;
+                let distance_squared = separation.length_squared();
+                if distance_squared >= combined_radius * combined_radius {
+                    continue;
+                }
+                let penetration = combined_radius - distance_squared.sqrt();
+                if selected_contact
+                    .is_none_or(|(_, _, _, best_penetration)| penetration > best_penetration)
+                {
+                    selected_contact =
+                        Some((closest_ball, closest_keeper, combined_radius, penetration));
+                }
+            }
+            if dive_ready {
+                if let Some(crossing) =
+                    segment_plane_crossing(previous_position, self.ball.position, keeper_position.x)
+                {
+                    let lateral_offset = (crossing.y - keeper_position.y).abs();
+                    if lateral_offset <= GOALKEEPER_DIVE_MAX_LATERAL_REACH + 1.0e-4
+                        && (GOALKEEPER_DIVE_MIN_HEIGHT..=GOALKEEPER_DIVE_MAX_HEIGHT)
+                            .contains(&crossing.z)
+                    {
+                        let combined_radius = self.ball.radius + GOALKEEPER_DIVE_CONTACT_RADIUS;
+                        let closest_keeper =
+                            crossing + Vec3::X * (goal_direction * GOALKEEPER_DIVE_PLANE_OFFSET);
+                        let penetration = combined_radius - GOALKEEPER_DIVE_PLANE_OFFSET;
+                        if selected_contact.is_none_or(|(_, _, _, best_penetration)| {
+                            penetration > best_penetration
+                        }) {
+                            selected_contact =
+                                Some((crossing, closest_keeper, combined_radius, penetration));
+                        }
+                    }
+                }
+            }
+            let Some((closest_ball, closest_keeper, combined_radius, _)) = selected_contact else {
+                continue;
+            };
+            let separation = closest_ball - closest_keeper;
+
+            let goal_direction_vector = Vec3::X * goal_direction;
+            let normal = if separation.length_squared() > 1.0e-10 {
+                separation.normalize()
+            } else {
+                -goal_direction_vector
+            };
+            self.ball.position = closest_ball + normal * combined_radius;
+            self.goalkeeper_dive_reaction_ticks = [None; 2];
+            let owner = Possession { side, player_id: 0 };
+            if self.record_live_ball_touch(owner, input) {
+                return true;
+            }
+
+            self.pending_pass = None;
+            apply_contact_impulse(
+                &mut self.ball.velocity,
+                &mut self.ball.spin,
+                normal,
+                self.ball.radius,
+                GOALKEEPER_SAVE_RESTITUTION,
+            );
+            let remaining_goalward_speed = self.ball.velocity.dot(goal_direction_vector);
+            if remaining_goalward_speed > 0.0 {
+                self.ball.velocity -= goal_direction_vector * (1.35 * remaining_goalward_speed);
+            }
+            match side {
+                Side::Home => {
+                    self.stats.home_saves = self.stats.home_saves.saturating_add(1);
+                }
+                Side::Away => {
+                    self.stats.away_saves = self.stats.away_saves.saturating_add(1);
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn advance_goalkeeper_dive_response(&mut self, side: Side, on_target: bool) -> bool {
+        let reaction_ticks = &mut self.goalkeeper_dive_reaction_ticks[side.index()];
+        let Some(ticks_remaining) = *reaction_ticks else {
+            return false;
+        };
+        if !on_target {
+            *reaction_ticks = None;
+            return false;
+        }
+        if ticks_remaining == 0 {
+            return true;
+        }
+        let remaining = ticks_remaining - 1;
+        *reaction_ticks = Some(remaining);
+        remaining == 0
     }
 
     fn resolve_goal_net_contact(&mut self, previous_position: Vec3) {
@@ -168,6 +335,12 @@ impl Match {
     }
 
     pub(super) fn detect_goal(&mut self, previous_position: Vec3) {
+        // Throw-ins and indirect free kicks cannot score directly before another recorded touch.
+        if self.throw_in_handling_restriction.is_some()
+            || self.indirect_free_kick_goal_restriction.is_some()
+        {
+            return;
+        }
         let field_x = self.settings.field_length * 0.5;
         let goal_height = self.settings.goal_height;
         let goal_plane = field_x + self.ball.radius;
@@ -196,15 +369,155 @@ impl Match {
             return;
         }
 
-        if attacking_positive_x {
-            self.stats.home_goals = self.stats.home_goals.saturating_add(1);
+        let home_attacks_positive = self.attacking_sign(Side::Home) > 0.0;
+        let scoring_side = if attacking_positive_x == home_attacks_positive {
+            Side::Home
         } else {
-            self.stats.away_goals = self.stats.away_goals.saturating_add(1);
+            Side::Away
+        };
+        if self
+            .direct_free_kick_own_goal_restriction
+            .is_some_and(|taker| taker.side != scoring_side)
+            || self
+                .corner_own_goal_restriction
+                .is_some_and(|taker| taker.side != scoring_side)
+            || self
+                .goal_kick_own_goal_restriction
+                .is_some_and(|taker| taker.side != scoring_side)
+            || self
+                .kickoff_own_goal_restriction
+                .is_some_and(|taker| taker.side != scoring_side)
+        {
+            return;
+        }
+        match scoring_side {
+            Side::Home => self.stats.home_goals = self.stats.home_goals.saturating_add(1),
+            Side::Away => self.stats.away_goals = self.stats.away_goals.saturating_add(1),
         }
         self.stats.goals = self.stats.goals.saturating_add(1);
+        self.pending_kickoff = Some(scoring_side.opponent());
         self.possession = None;
+        self.goalkeeper_hand_control_ticks = None;
+        self.goalkeeper_dive_reaction_ticks = [None; 2];
         self.pending_pass = None;
+        self.pending_advantage = None;
+        self.offside_candidates = [0; 2];
         self.goal_pause = 60;
+        self.record_stoppage_pause(self.goal_pause);
+    }
+}
+
+fn predicted_goal_intercept(
+    position: Vec3,
+    velocity: Vec3,
+    goal_line_x: f32,
+    goal_half_width: f32,
+    goal_height: f32,
+    ball_radius: f32,
+) -> Option<Vec3> {
+    if velocity.x.abs() <= f32::EPSILON {
+        return None;
+    }
+    let travel_time = (goal_line_x - position.x) / velocity.x;
+    if !travel_time.is_finite() || travel_time <= 0.0 {
+        return None;
+    }
+    let crossing = Vec3::new(
+        goal_line_x,
+        position.y + velocity.y * travel_time,
+        position.z + velocity.z * travel_time - 4.905 * travel_time * travel_time,
+    );
+    if crossing.y.abs() > goal_half_width - ball_radius
+        || crossing.z < ball_radius
+        || crossing.z > goal_height - ball_radius
+    {
+        return None;
+    }
+    Some(crossing)
+}
+
+fn segment_plane_crossing(start: Vec3, end: Vec3, plane_x: f32) -> Option<Vec3> {
+    let delta_x = end.x - start.x;
+    if delta_x.abs() <= f32::EPSILON {
+        return None;
+    }
+    let fraction = (plane_x - start.x) / delta_x;
+    if !(0.0..=1.0).contains(&fraction) {
+        return None;
+    }
+    Some(start + (end - start) * fraction)
+}
+
+fn find_out_of_play_crossing(
+    start: Vec3,
+    end: Vec3,
+    field_half_length: f32,
+    field_half_width: f32,
+    ball_radius: f32,
+) -> Option<BoundaryExit> {
+    let goal_line_limit = field_half_length + ball_radius;
+    let touchline_limit = field_half_width + ball_radius;
+    let mut earliest: Option<(f32, u8, BoundaryExit)> = None;
+
+    if let Some((time, positive_x)) = axis_exit_time(start.x, end.x, goal_line_limit) {
+        let mut crossing = start.lerp(end, time);
+        crossing.x = if positive_x {
+            goal_line_limit
+        } else {
+            -goal_line_limit
+        };
+        consider_exit(
+            &mut earliest,
+            time,
+            0,
+            BoundaryExit::GoalLine {
+                positive_x,
+                crossing,
+            },
+        );
+    }
+    if let Some((time, positive_y)) = axis_exit_time(start.y, end.y, touchline_limit) {
+        let mut crossing = start.lerp(end, time);
+        crossing.y = if positive_y {
+            touchline_limit
+        } else {
+            -touchline_limit
+        };
+        consider_exit(
+            &mut earliest,
+            time,
+            1,
+            BoundaryExit::Touchline {
+                positive_y,
+                crossing,
+            },
+        );
+    }
+
+    earliest.map(|(_, _, exit)| exit)
+}
+
+fn axis_exit_time(start: f32, end: f32, limit: f32) -> Option<(f32, bool)> {
+    if start <= limit && end > limit {
+        Some(((limit - start) / (end - start), true))
+    } else if start >= -limit && end < -limit {
+        Some(((-limit - start) / (end - start), false))
+    } else {
+        None
+    }
+}
+
+fn consider_exit(
+    earliest: &mut Option<(f32, u8, BoundaryExit)>,
+    time: f32,
+    priority: u8,
+    exit: BoundaryExit,
+) {
+    let replaces_current = earliest.is_none_or(|(best_time, best_priority, _)| {
+        time < best_time || (time == best_time && priority < best_priority)
+    });
+    if replaces_current {
+        *earliest = Some((time, priority, exit));
     }
 }
 

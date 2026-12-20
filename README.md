@@ -15,6 +15,9 @@ The release target is Windows 10/11 x64 (`x86_64-pc-windows-msvc`). Download the
 | W / A / S / D or arrow keys | Move the controlled player |
 | Space | Pass |
 | J | Shoot |
+| K / L | Standing tackle / slide tackle |
+| O | Toggle the basic offside rule on or off |
+| R | Release a pending Home set piece or free kick (Away AI releases automatically) |
 | Left or right Shift | Sprint |
 | Tab | Switch controlled player |
 | C | Toggle keyboard fly camera |
@@ -34,8 +37,11 @@ In fly-camera mode, use **W/A/S/D** to move, **Q/E** to descend or rise, the **a
 ```text
 football.exe --viewer
 football.exe --headless-sim --seed 1 --minutes 90
+football.exe --home-formation 4-4-2 --away-formation 3-5-2
 football.exe --screenshot match.png
 ```
+
+`--home-formation` and `--away-formation` independently select the starting shape for Home and Away. Both default to `4-3-3`; the supported values are `4-4-2`, `4-3-3`, `3-5-2` and `4-2-3-1`. These options apply to graphical and headless matches. Formation changes during a match and a formation/team-selection menu are not available.
 
 `--headless-sim` runs a deterministic seeded simulation and prints its final score, state hash and elapsed time. `--minutes` accepts 1–180; the value is the full match duration, split into two halves. `--screenshot` creates a PNG from a hidden native window using offscreen `wgpu` readback; it tries a fallback/WARP adapter if the preferred adapter cannot be created. On the M2 development branch, `--viewer` displays an 18-player appearance catalog (hairstyle, skin-tone, kit-pattern and goalkeeper showcases) in a six-by-three lineup. The M2 viewer is not part of the published `v0.1.0` binary; Windows CI and GPU rendering verification for this branch are pending. Models include bind skeleton/weight data, but are not animated or runtime-skinned yet.
 
