@@ -182,7 +182,8 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Keep the existing candidate safeguards and stable nearest-player tie-break. When the selected active Away outfielder is farther than 1.2 m but no farther than 1.6 m from the Home carrier, classify that attempt as a slide; at or inside 1.2 m it remains a standing tackle. Do not generate a second attempt from another defender in the same fixed step.
 - Pass the selected tackle type through the shared resolver. A slide can win only when the ball is within the existing 0.9 m slide-ball reach; a missed slide uses the existing foul path and caution behavior, including penalty or bounded advantage when those conditions apply and a second-yellow dismissal where relevant. Preserve the pending-advantage guard.
-- This bounded distance heuristic does not add tackle animation, tactical utility scoring, straight-red/other-misconduct decisions or a full referee sequence. Linux verification passed for this slice; exact-head Windows CI evidence will be added to `PROGRESS.md` when it completes. Downloaded-executable acceptance remains separate.
+- Boundary regression values pin standing at 1.2 m, sliding at 1.2001 m and 1.6 m, plus the 0.9 m clean-ball reach. The final head `2f9d3c874459d09e4633a5736719d86669d5c426` passed exact-head Windows CI run [50606128697](https://github.com/pes3idd-spec/procedural-football/actions/runs/50606128697), including tests, 90-minute smoke, release build, packaging and upload; artifact details and Linux verification are in `PROGRESS.md`.
+- This bounded distance heuristic does not add tackle animation, tactical utility scoring, straight-red/other-misconduct decisions or a full referee sequence. The uploaded artifact was not independently downloaded or inspected, and downloaded-executable acceptance remains separate.
 
 ### M5 penalty restart slice
 
