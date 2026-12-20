@@ -17,6 +17,7 @@ const AI_SPRINT_DISTANCE: f32 = 2.0;
 const AI_SPRINT_MIN_STAMINA: f32 = 0.25;
 const AI_PRIMARY_CHASE_RANGE: f32 = 19.0;
 const AI_PASS_PRESSURE_DISTANCE: f32 = 5.5;
+const AI_LOW_STAMINA_PASS_THRESHOLD: f32 = 0.30;
 const AI_CLEAR_PRESSURE_DISTANCE: f32 = 3.0;
 const AI_CLEAR_SPEED: f32 = 22.0;
 const AI_CLEAR_LIFT: f32 = 4.0;
@@ -361,6 +362,9 @@ impl Match {
         let carrier = teams
             .iter()
             .find(|player| player.id == player_id && !player.sent_off)?;
+        let low_stamina_pass = player_id != 0
+            && carrier.stamina <= AI_LOW_STAMINA_PASS_THRESHOLD
+            && self.ai_has_eligible_pass_receiver(side, player_id);
         let pressure_squared = AI_PASS_PRESSURE_DISTANCE * AI_PASS_PRESSURE_DISTANCE;
         let under_pressure = opponents.iter().any(|opponent| {
             !opponent.sent_off
@@ -383,11 +387,35 @@ impl Match {
             Some(KickAction::Shot)
         } else if player_id != 0 && inside_own_penalty_area && immediate_pressure {
             Some(KickAction::Clear)
-        } else if player_id == 0 || under_pressure {
+        } else if player_id == 0 || under_pressure || low_stamina_pass {
             Some(KickAction::Pass)
         } else {
             None
         }
+    }
+
+    fn ai_has_eligible_pass_receiver(&self, side: Side, player_id: usize) -> bool {
+        let teammates = if side == Side::Home {
+            &self.home
+        } else {
+            &self.away
+        };
+        let offside_candidates = self.pass_offside_candidates(side, player_id);
+        let ball = Vec3::new(self.ball.position.x, self.ball.position.y, 0.0);
+        teammates.iter().any(|candidate| {
+            if candidate.sent_off
+                || candidate.id == player_id
+                || candidate.id >= u16::BITS as usize
+                || offside_candidates & (1u16 << candidate.id) != 0
+            {
+                return false;
+            }
+            let flight_time = (candidate.position - self.ball.position).length() / 11.0;
+            let predicted =
+                candidate.position + candidate.velocity * flight_time.clamp(0.0, 0.8) * 0.5;
+            let distance = Vec3::new(predicted.x - ball.x, predicted.y - ball.y, 0.0).length();
+            distance.is_finite() && distance > 1.0e-4
+        })
     }
 
     pub(super) fn arm_goalkeeper_dive_response(&mut self, defending_side: Side) {

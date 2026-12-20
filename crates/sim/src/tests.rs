@@ -570,6 +570,7 @@ fn away_ai_clears_only_inside_own_penalty_area_under_immediate_pressure() {
         player.velocity = Vec3::ZERO;
     }
     game.away[9].position = Vec3::new(44.0, 0.0, 0.0);
+    game.away[9].stamina = 0.30;
     game.home[1].position = Vec3::new(47.0, 0.0, 0.0);
     assert_eq!(
         game.ai_kick_action(Side::Away, 9),
@@ -615,6 +616,172 @@ fn away_ai_clears_only_inside_own_penalty_area_under_immediate_pressure() {
         Some(gameplay::KickAction::Pass),
         "the goalkeeper continues to distribute instead of clearing"
     );
+}
+
+fn stage_unpressured_ai_carrier(
+    game: &mut Match,
+    side: Side,
+    has_onside_receiver: bool,
+) -> Possession {
+    let attack_sign = game.attacking_sign(side);
+    let owner = Possession { side, player_id: 9 };
+    let opponents = if side == Side::Home {
+        &mut game.away
+    } else {
+        &mut game.home
+    };
+    for player in opponents {
+        player.position = Vec3::new(attack_sign * 30.0, (player.id as f32 - 5.0) * 3.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    let teammates = if side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    for player in teammates {
+        player.position = if player.id == owner.player_id {
+            Vec3::ZERO
+        } else if has_onside_receiver && player.id == 8 {
+            Vec3::new(attack_sign * 8.0, 12.0, 0.0)
+        } else if has_onside_receiver {
+            Vec3::new(-attack_sign * 10.0, (player.id as f32 - 5.0) * 3.0, 0.0)
+        } else {
+            Vec3::new(attack_sign * 35.0, (player.id as f32 - 5.0) * 3.0, 0.0)
+        };
+        player.velocity = Vec3::ZERO;
+    }
+    game.possession = Some(owner);
+    game.last_touch = Some(owner);
+    game.ball.position = Vec3::new(0.0, 0.0, game.ball.radius);
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    owner
+}
+
+fn set_ai_carrier_stamina(game: &mut Match, owner: Possession, stamina: f32) {
+    let team = if owner.side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    team.iter_mut()
+        .find(|player| player.id == owner.player_id)
+        .expect("AI carrier exists")
+        .stamina = stamina;
+}
+
+#[test]
+fn low_stamina_ai_carrier_passes_at_threshold_only_with_onside_receiver() {
+    for side in [Side::Home, Side::Away] {
+        let mut game = live_match(1380 + side.index() as u64, quick()).expect("valid settings");
+        let owner = stage_unpressured_ai_carrier(&mut game, side, true);
+
+        set_ai_carrier_stamina(&mut game, owner, 0.3001);
+        assert_eq!(game.ai_kick_action(side, owner.player_id), None);
+        set_ai_carrier_stamina(&mut game, owner, 0.30);
+        assert_eq!(
+            game.ai_kick_action(side, owner.player_id),
+            Some(gameplay::KickAction::Pass),
+            "the inclusive low-stamina threshold requests a pass for {side:?}"
+        );
+        set_ai_carrier_stamina(&mut game, owner, 0.0);
+        assert_eq!(
+            game.ai_kick_action(side, owner.player_id),
+            Some(gameplay::KickAction::Pass)
+        );
+    }
+}
+
+#[test]
+fn low_stamina_ai_carrier_keeps_carry_when_all_receivers_are_offside() {
+    for side in [Side::Home, Side::Away] {
+        let mut game = live_match(1382 + side.index() as u64, quick()).expect("valid settings");
+        let owner = stage_unpressured_ai_carrier(&mut game, side, false);
+        set_ai_carrier_stamina(&mut game, owner, 0.30);
+
+        assert_eq!(game.ai_kick_action(side, owner.player_id), None);
+    }
+}
+
+#[test]
+fn low_stamina_ai_pass_waits_for_authored_ball_contact_for_both_sides() {
+    for side in [Side::Home, Side::Away] {
+        let mut game = live_match(1384 + side.index() as u64, quick()).expect("valid settings");
+        let owner = stage_unpressured_ai_carrier(&mut game, side, true);
+        game.controlled_player = game
+            .home
+            .iter()
+            .position(|player| player.id == 0)
+            .expect("Home goalkeeper exists");
+        set_ai_carrier_stamina(&mut game, owner, 0.20);
+        let contact_steps = kick_contact_steps(&game);
+        let mut twin = game.clone();
+
+        for _ in 0..contact_steps - 1 {
+            game.step(Input::default())
+                .expect("advance AI pass before contact");
+            twin.step(Input::default())
+                .expect("advance deterministic twin before contact");
+            assert_eq!(game.possession, Some(owner));
+            assert!(game.pending_pass.is_none());
+            assert_eq!(game.state_hash(), twin.state_hash());
+        }
+        game.step(Input::default())
+            .expect("apply AI pass at contact");
+        twin.step(Input::default())
+            .expect("apply deterministic AI pass at contact");
+
+        assert_eq!(game.state_hash(), twin.state_hash());
+        assert_eq!(game.possession, None);
+        assert!(game
+            .pending_pass
+            .is_some_and(|pass| { pass.side == side && pass.player_id == owner.player_id }));
+        assert!(game.ball.velocity.length() > 1.0);
+    }
+}
+
+#[test]
+fn low_stamina_ai_rule_preserves_shot_priority_and_human_control() {
+    for side in [Side::Home, Side::Away] {
+        let mut game = live_match(1386 + side.index() as u64, quick()).expect("valid settings");
+        let owner = stage_unpressured_ai_carrier(&mut game, side, true);
+        let attack_sign = game.attacking_sign(side);
+        let shot_x = attack_sign * (game.settings.field_length * 0.5 - 10.0);
+        game.ball.position = Vec3::new(shot_x, 0.0, game.ball.radius);
+        let team = if side == Side::Home {
+            &mut game.home
+        } else {
+            &mut game.away
+        };
+        team.iter_mut()
+            .find(|player| player.id == owner.player_id)
+            .expect("AI carrier exists")
+            .position
+            .x = shot_x;
+        set_ai_carrier_stamina(&mut game, owner, 0.10);
+        assert_eq!(
+            game.ai_kick_action(side, owner.player_id),
+            Some(gameplay::KickAction::Shot)
+        );
+    }
+
+    let mut human = live_match(1388, quick()).expect("valid settings");
+    let owner = stage_unpressured_ai_carrier(&mut human, Side::Home, true);
+    human.controlled_player = human
+        .home
+        .iter()
+        .position(|player| player.id == owner.player_id)
+        .expect("controlled Home player exists");
+    set_ai_carrier_stamina(&mut human, owner, 0.10);
+
+    human
+        .step(Input::default())
+        .expect("idle human-controlled carrier");
+
+    assert_eq!(human.possession, Some(owner));
+    assert!(human.active_kick_animation().is_none());
+    assert!(human.pending_pass.is_none());
 }
 
 #[test]
