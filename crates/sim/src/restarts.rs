@@ -487,6 +487,9 @@ impl Match {
         self.pending_pass = None;
         self.pending_restart = None;
         self.kick_controller.cancel_for_dead_ball(input);
+        if restart.kind == RestartKind::Penalty {
+            self.arm_goalkeeper_dive_response(restart.awarded_to.opponent());
+        }
     }
 
     fn away_throw_in_distribution_direction(

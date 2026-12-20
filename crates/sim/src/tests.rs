@@ -6542,6 +6542,19 @@ fn away_ai_penalty_targets_the_side_opposite_the_goalkeeper_for_both_ends() {
             assert_eq!(game.state_hash(), twin.state_hash());
             assert_eq!(game.last_touch, Some(taker));
             assert!(game.possession.is_none());
+            let expected_ticks = (0.18 / game.settings.fixed_dt).ceil() as u16;
+            let defending_side = Side::Home;
+            assert_eq!(
+                game.goalkeeper_dive_reaction_ticks[defending_side.index()],
+                Some(expected_ticks)
+            );
+            assert_eq!(
+                game.goalkeeper_dive_reaction_ticks[Side::Away.index()],
+                None
+            );
+            let mut without_response = game.clone();
+            without_response.goalkeeper_dive_reaction_ticks = [None; 2];
+            assert_ne!(game.state_hash(), without_response.state_hash());
             assert!(game.ball.velocity.x * attack_sign > 0.0);
             assert_eq!(game.ball.velocity.y.signum(), expected_lateral_sign);
             assert!((game.ball.velocity.z - 1.5).abs() < 1.0e-6);
@@ -6590,6 +6603,213 @@ fn home_penalty_kick_keeps_manual_lateral_aim() {
         assert!(game.ball.velocity.x * attack_sign > 0.0);
         assert_eq!(game.ball.velocity.y.signum(), expected_lateral_sign);
         assert_eq!(game.last_touch, Some(taker));
+        let expected_ticks = (0.18 / game.settings.fixed_dt).ceil() as u16;
+        assert_eq!(
+            game.goalkeeper_dive_reaction_ticks[Side::Away.index()],
+            Some(expected_ticks)
+        );
+        assert_eq!(
+            game.goalkeeper_dive_reaction_ticks[Side::Home.index()],
+            None
+        );
+    }
+}
+
+fn prepare_pending_penalty(game: &mut Match, awarded_to: Side) -> Possession {
+    let attack_sign = game.attacking_sign(awarded_to);
+    let penalty_spot = Vec3::new(
+        attack_sign * (game.settings.field_length * 0.5 - 11.0),
+        0.0,
+        game.ball.radius,
+    );
+    let taker = Possession {
+        side: awarded_to,
+        player_id: 9,
+    };
+    if awarded_to == Side::Home {
+        game.controlled_player = taker.player_id;
+    }
+    let team = if awarded_to == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    team[taker.player_id].position = Vec3::new(penalty_spot.x - attack_sign * 0.58, 0.0, 0.0);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::Penalty,
+        awarded_to,
+        position: penalty_spot,
+        ticks_remaining: 0,
+    });
+    game.possession = Some(taker);
+    game.last_touch = Some(taker);
+    game.ball.position = penalty_spot;
+    game.ball.velocity = Vec3::ZERO;
+    game.restart_release_latched = false;
+    taker
+}
+
+#[test]
+fn penalty_release_arms_only_the_defending_keeper_for_both_sides_and_ends() {
+    let mut case_index = 0;
+    for awarded_to in [Side::Home, Side::Away] {
+        for switched_ends in [false, true] {
+            let mut game = live_match(2400 + case_index, quick()).expect("valid settings");
+            case_index += 1;
+            game.switched_ends = switched_ends;
+            let taker = prepare_pending_penalty(&mut game, awarded_to);
+            let input = if awarded_to == Side::Home {
+                Input {
+                    restart_release: true,
+                    ..Input::default()
+                }
+            } else {
+                Input::default()
+            };
+            let mut twin = game.clone();
+
+            game.step(input).expect("release penalty");
+            twin.step(input).expect("repeat penalty release");
+
+            let defending_side = awarded_to.opponent();
+            let expected_ticks = (0.18 / game.settings.fixed_dt).ceil() as u16;
+            assert_eq!(game.state_hash(), twin.state_hash());
+            assert_eq!(game.pending_restart, None);
+            assert_eq!(game.last_touch, Some(taker));
+            assert_eq!(
+                game.goalkeeper_dive_reaction_ticks[defending_side.index()],
+                Some(expected_ticks)
+            );
+            assert_eq!(
+                game.goalkeeper_dive_reaction_ticks[awarded_to.index()],
+                None
+            );
+            let mut without_response = game.clone();
+            without_response.goalkeeper_dive_reaction_ticks = [None; 2];
+            assert_ne!(game.state_hash(), without_response.state_hash());
+        }
+    }
+}
+
+#[test]
+fn penalty_goalkeeper_response_counts_down_then_saves_on_target_and_clears_off_target() {
+    let mut game = live_match(2410, quick()).expect("valid settings");
+    let awarded_to = Side::Home;
+    let defending_side = awarded_to.opponent();
+    let taker = prepare_pending_penalty(&mut game, awarded_to);
+    game.step(Input {
+        restart_release: true,
+        ..Input::default()
+    })
+    .expect("release penalty");
+    let expected_ticks = (0.18 / game.settings.fixed_dt).ceil() as u16;
+    assert_eq!(
+        game.goalkeeper_dive_reaction_ticks[defending_side.index()],
+        Some(expected_ticks)
+    );
+
+    let mut off_target = game.clone();
+    let goal_direction = -game.attacking_sign(defending_side);
+    let goal_line_x = goal_direction * game.settings.field_length * 0.5;
+    let keeper_position = Vec3::new(goal_line_x - goal_direction, 0.0, 0.0);
+    game.away[0].position = keeper_position;
+    game.away[0].velocity = Vec3::ZERO;
+    game.ball.position = Vec3::new(keeper_position.x - goal_direction * 5.0, 0.0, 0.6);
+    game.ball.velocity = Vec3::new(goal_direction * 9.0, 0.0, 4.2);
+    game.ball.spin = Vec3::ZERO;
+
+    for remaining in (0..expected_ticks).rev() {
+        let previous_position = game.ball.position;
+        game.update_ball(game.settings.fixed_dt, previous_position, Input::default());
+        assert_eq!(
+            game.goalkeeper_dive_reaction_ticks[defending_side.index()],
+            Some(remaining)
+        );
+    }
+
+    game.ball.position = keeper_position - Vec3::X * (goal_direction * 0.1) + Vec3::Z * 1.2;
+    game.ball.velocity = Vec3::X * (goal_direction * 24.0);
+    game.ball.spin = Vec3::ZERO;
+    let previous_position = game.ball.position;
+    game.update_ball(game.settings.fixed_dt, previous_position, Input::default());
+    assert_eq!(
+        game.last_touch,
+        Some(Possession {
+            side: defending_side,
+            player_id: 0
+        })
+    );
+    assert_eq!(game.stats.away_saves, 1);
+    assert_eq!(game.stats.home_saves, 0);
+    assert_eq!(game.goalkeeper_dive_reaction_ticks, [None; 2]);
+
+    off_target.ball.position = Vec3::new(goal_line_x - goal_direction * 8.0, 0.0, 1.0);
+    off_target.ball.velocity = Vec3::X * (-goal_direction * 24.0);
+    let previous_position = off_target.ball.position;
+    off_target.update_ball(
+        off_target.settings.fixed_dt,
+        previous_position,
+        Input::default(),
+    );
+    assert_eq!(
+        off_target.goalkeeper_dive_reaction_ticks[defending_side.index()],
+        None
+    );
+    assert_eq!(off_target.last_touch, Some(taker));
+}
+
+#[test]
+fn non_penalty_restart_releases_do_not_arm_goalkeeper_dive_response() {
+    let kinds = [
+        RestartKind::ThrowIn,
+        RestartKind::Corner,
+        RestartKind::GoalKick,
+        RestartKind::IndirectFreeKick,
+        RestartKind::DirectFreeKick,
+    ];
+    for (index, kind) in kinds.into_iter().enumerate() {
+        let mut game = live_match(2420 + index as u64, quick()).expect("valid settings");
+        let half_length = game.settings.field_length * 0.5;
+        let half_width = game.settings.field_width * 0.5;
+        let position = match kind {
+            RestartKind::ThrowIn => Vec3::new(0.0, half_width, game.ball.radius),
+            RestartKind::Corner => Vec3::new(half_length, half_width, game.ball.radius),
+            RestartKind::GoalKick => Vec3::new(-half_length + 5.0, 0.0, game.ball.radius),
+            RestartKind::IndirectFreeKick | RestartKind::DirectFreeKick => {
+                Vec3::new(0.0, 0.0, game.ball.radius)
+            }
+            RestartKind::KickOff | RestartKind::Penalty => unreachable!(),
+        };
+        let taker = Possession {
+            side: Side::Home,
+            player_id: 9,
+        };
+        game.home[taker.player_id].position = position;
+        for opponent in &mut game.away {
+            opponent.sent_off = true;
+        }
+        game.pending_restart = Some(RestartState {
+            kind,
+            awarded_to: Side::Home,
+            position,
+            ticks_remaining: 0,
+        });
+        game.possession = Some(taker);
+        game.last_touch = Some(taker);
+        game.ball.position = position;
+        game.restart_release_latched = false;
+
+        game.step(Input {
+            restart_release: true,
+            ..Input::default()
+        })
+        .expect("release non-penalty restart");
+
+        assert_eq!(game.pending_restart, None, "{kind:?} released");
+        assert_eq!(
+            game.goalkeeper_dive_reaction_ticks, [None; 2],
+            "{kind:?} does not arm a keeper response"
+        );
     }
 }
 

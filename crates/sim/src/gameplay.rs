@@ -390,6 +390,14 @@ impl Match {
         }
     }
 
+    pub(super) fn arm_goalkeeper_dive_response(&mut self, defending_side: Side) {
+        let reaction_ticks = (GOALKEEPER_DIVE_REACTION_SECONDS / self.settings.fixed_dt)
+            .ceil()
+            .clamp(1.0, u16::MAX as f32) as u16;
+        self.goalkeeper_dive_reaction_ticks = [None; 2];
+        self.goalkeeper_dive_reaction_ticks[defending_side.index()] = Some(reaction_ticks);
+    }
+
     fn nearest_pass_direction(&self, side: Side, player_id: usize, from: Vec3) -> Vec3 {
         let teammates = if side == Side::Home {
             &self.home
@@ -604,10 +612,7 @@ impl Match {
         self.goalkeeper_hand_control_ticks = None;
         self.goalkeeper_dive_reaction_ticks = [None; 2];
         if action == KickAction::Shot {
-            let reaction_ticks = (GOALKEEPER_DIVE_REACTION_SECONDS / self.settings.fixed_dt)
-                .ceil()
-                .clamp(1.0, u16::MAX as f32) as u16;
-            self.goalkeeper_dive_reaction_ticks[side.opponent().index()] = Some(reaction_ticks);
+            self.arm_goalkeeper_dive_response(side.opponent());
             self.offside_candidates = [0; 2];
             let human_controlled = side == Side::Home
                 && self
