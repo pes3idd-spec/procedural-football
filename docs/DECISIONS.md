@@ -170,7 +170,13 @@ The implementation prioritizes a buildable native loop, procedural pitch/stadium
 
 - Map `K` to a rising-edge standing tackle and `L` to a rising-edge slide tackle for the Home-controlled player. Resolve this slice only against an Away ball carrier; standing tackles win when both carrier and ball are within 1.2 m, while a slide wins cleanly when the carrier is within 1.6 m and the ball within 0.9 m. A standing attempt within 1.2 m of the carrier that misses the ball is a foul. The attempt and input latches participate in deterministic match state.
 - Treat a close missed standing or slide tackle as a foul. Outside the carrier's penalty area, award the direct free kick to the victim at the clamped ball location, pause the clock for the existing 60-tick restart, stage Away's opposing three-player wall at up to 9.15 m, and re-stage it through the countdown. Home must press `R` freshly to release; Away AI releases automatically with the bounded 22 m/s horizontal and 5 m/s vertical profile. Hash foul/restart statistics and restart/wall player state through the normal match state.
-- Detection remains limited to close missed Home standing/slide tackles against an Away carrier. Other standing-foul cases, Away AI tackles, broader advantage coverage beyond the bounded window below, cards, referee animation and stoppage time remain explicit M5 work.
+- Detection covers close missed Home standing/slide tackles against an Away carrier; Away AI's separate standing-tackle rule is recorded below. Other standing-foul cases, Away AI sliding/caution behavior, broader advantage coverage beyond the bounded window below, cards, referee animation and stoppage time remain explicit M5 work.
+
+### M5 deterministic Away AI standing tackle
+
+- During live play, after player movement and Home's user-triggered tackle resolution, synchronize the ball with the current Home carrier and let only the nearest active Away outfielder within 1.2 m attempt a standing tackle. Exclude stable roster ID 0 (the goalkeeper) and sent-off players; choose by carrier distance then stable player ID.
+- Reuse the common tackle resolver: a reachable ball changes possession; a missed ball within player reach follows the existing foul path to a direct free kick, penalty or bounded advantage. Suppress automatic attempts while a Home advantage is pending so one persistent close defender cannot record a new foul each fixed tick.
+- This deterministic close-pressure heuristic does not add Away slides/cautions, a tackle animation, tactical utility scoring or a broader referee/card model. Linux, Windows CI and acceptance evidence are tracked in `PROGRESS.md`.
 
 ### M5 penalty restart slice
 

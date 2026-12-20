@@ -1068,6 +1068,9 @@ impl Match {
             return Ok(());
         }
         self.sync_possession_ball();
+        if self.resolve_away_ai_tackle(input) {
+            return Ok(());
+        }
         let player_id = self.home[self.controlled_player.min(self.home.len() - 1)].id;
         let user_owns_ball = self
             .possession

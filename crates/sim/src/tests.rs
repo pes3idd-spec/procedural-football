@@ -2296,6 +2296,15 @@ fn offside_candidate_touch_precedes_goal_scoring_on_the_boundary_tick() {
 #[test]
 fn held_action_fires_once_and_release_rearms_the_next_kick() {
     let mut game = live_match(107, quick()).expect("valid settings");
+    let away_x = if game.home[game.controlled_player].position.x <= 0.0 {
+        40.0
+    } else {
+        -40.0
+    };
+    for (index, player) in game.away.iter_mut().enumerate() {
+        player.position = Vec3::new(away_x, index as f32 * 2.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
     let contact_steps = kick_contact_steps(&game);
     let playback_steps = kick_playback_steps(&game);
     let hold_steps = contact_steps + playback_steps + 10;
@@ -2350,6 +2359,15 @@ fn pressing_shoot_while_pass_remains_held_starts_a_new_action_after_pass_followt
 #[test]
 fn unavailable_control_does_not_start_or_defer_a_held_kick() {
     let mut game = live_match(108, quick()).expect("valid settings");
+    let away_x = if game.home[game.controlled_player].position.x <= 0.0 {
+        40.0
+    } else {
+        -40.0
+    };
+    for (index, player) in game.away.iter_mut().enumerate() {
+        player.position = Vec3::new(away_x, index as f32 * 2.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
     let contact_steps = kick_contact_steps(&game);
     let input = Input {
         shoot: true,
@@ -5173,6 +5191,133 @@ fn physical_player_deflection_updates_last_touch() {
         })
     );
     assert!(game.ball.velocity.x > 0.0);
+}
+
+fn stage_away_ai_tackle(
+    game: &mut Match,
+    carrier_position: Vec3,
+    ball_position: Vec3,
+) -> Possession {
+    let carrier = Possession {
+        side: Side::Home,
+        player_id: 9,
+    };
+    game.restart = None;
+    game.pending_restart = None;
+    game.pending_advantage = None;
+    game.goal_pause = 0;
+    game.possession = Some(carrier);
+    game.last_touch = Some(carrier);
+    game.home[carrier.player_id].position = carrier_position;
+    game.home[carrier.player_id].velocity = Vec3::ZERO;
+    for (index, player) in game.away.iter_mut().enumerate() {
+        player.position = Vec3::new(-40.0, index as f32 * 2.0, 0.0);
+        player.velocity = Vec3::ZERO;
+    }
+    game.ball.position = ball_position;
+    game.ball.velocity = Vec3::ZERO;
+    game.ball.spin = Vec3::ZERO;
+    carrier
+}
+
+#[test]
+fn away_ai_standing_tackle_wins_cleanly_and_breaks_distance_ties_by_id() {
+    let mut game = live_match(2120, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    let carrier = stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(-0.58, 0.0, ball_radius));
+    let tackler = Possession {
+        side: Side::Away,
+        player_id: 4,
+    };
+    game.away[0].position = Vec3::new(0.1, 0.0, 0.0);
+    game.away[4].position = Vec3::new(-0.7, 0.0, 0.0);
+    game.away[6].position = Vec3::new(0.7, 0.0, 0.0);
+    let mut twin = game.clone();
+
+    assert!(game.resolve_away_ai_tackle(Input::default()));
+    assert!(twin.resolve_away_ai_tackle(Input::default()));
+
+    assert_eq!(game.possession, Some(tackler));
+    assert_eq!(game.last_touch, Some(tackler));
+    assert_eq!(game.stats.away_fouls, 0);
+    assert!(game.restart.is_none());
+    assert_eq!(game.state_hash(), twin.state_hash());
+    assert_eq!(carrier.side, Side::Home);
+}
+
+#[test]
+fn away_ai_missed_standing_tackle_awards_home_a_direct_free_kick() {
+    let mut game = live_match(2121, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    let carrier = stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(0.55, 0.0, ball_radius));
+    game.away[4].position = Vec3::new(-0.9, 0.0, 0.0);
+
+    assert!(game.resolve_away_ai_tackle(Input::default()));
+
+    let restart = game.restart.expect("direct-free-kick restart");
+    assert_eq!(restart.kind, RestartKind::DirectFreeKick);
+    assert_eq!(restart.awarded_to, Side::Home);
+    assert!(game.possession.is_none());
+    assert_eq!(game.last_touch, Some(carrier));
+    assert_eq!(game.stats.away_fouls, 1);
+    assert_eq!(game.stats.direct_free_kicks, 1);
+    assert_eq!(game.stats.penalties, 0);
+    assert!(game.pending_advantage.is_none());
+}
+
+#[test]
+fn away_ai_advantage_prevents_repeated_fouls_during_the_live_window() {
+    let mut game = live_match(2122, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    let carrier = stage_away_ai_tackle(
+        &mut game,
+        Vec3::new(20.0, 0.0, 0.0),
+        Vec3::new(19.5, 0.0, ball_radius),
+    );
+    game.away[4].position = Vec3::new(20.9, 0.0, 0.0);
+
+    assert!(game.resolve_away_ai_tackle(Input::default()));
+    let advantage = game.pending_advantage.expect("attacking advantage window");
+    assert_eq!(advantage.victim, carrier);
+    assert_eq!(game.stats.away_fouls, 1);
+    assert!(!game.resolve_away_ai_tackle(Input::default()));
+    assert_eq!(game.pending_advantage, Some(advantage));
+    assert_eq!(game.stats.away_fouls, 1);
+    assert!(game.restart.is_none());
+}
+
+#[test]
+fn away_ai_tackle_excludes_goalkeeper_sent_off_player_and_out_of_reach_defender() {
+    let mut game = live_match(2123, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    let carrier = stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(0.58, 0.0, ball_radius));
+    game.away[0].position = Vec3::new(0.25, 0.0, 0.0);
+    assert!(!game.resolve_away_ai_tackle(Input::default()));
+
+    game.away[5].position = Vec3::new(0.6, 0.0, 0.0);
+    game.away[5].sent_off = true;
+    assert!(!game.resolve_away_ai_tackle(Input::default()));
+
+    game.away[5].sent_off = false;
+    game.away[5].position = Vec3::new(1.21, 0.0, 0.0);
+    assert!(!game.resolve_away_ai_tackle(Input::default()));
+    assert_eq!(game.possession, Some(carrier));
+    assert_eq!(game.stats.away_fouls, 0);
+}
+
+#[test]
+fn live_step_runs_away_ai_tackle_after_player_movement() {
+    let mut game = live_match(2124, quick()).expect("valid settings");
+    let ball_radius = game.ball.radius;
+    stage_away_ai_tackle(&mut game, Vec3::ZERO, Vec3::new(0.58, 0.0, ball_radius));
+    game.away[4].position = Vec3::new(0.7, 0.0, 0.0);
+
+    game.step(Input::default())
+        .expect("advance live play and run the Away AI tackle");
+
+    assert_eq!(game.possession.map(|owner| owner.side), Some(Side::Away));
+    assert_ne!(game.possession.map(|owner| owner.player_id), Some(0));
+    assert_eq!(game.stats.away_fouls, 0);
 }
 
 #[test]

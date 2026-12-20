@@ -40,16 +40,79 @@ impl Match {
             side: Side::Home,
             player_id: tackler.id,
         };
+        self.resolve_tackle_attempt(tackler, carrier, slide_tackle_edge, input)
+    }
+
+    pub(super) fn resolve_away_ai_tackle(&mut self, input: Input) -> bool {
+        if self.pending_advantage.is_some() {
+            return false;
+        }
+        let Some(carrier) = self.possession.filter(|owner| {
+            owner.side == Side::Home
+                && self
+                    .home
+                    .iter()
+                    .any(|player| player.id == owner.player_id && !player.sent_off)
+        }) else {
+            return false;
+        };
         let Some(carrier_position) = self
-            .away
+            .home
             .iter()
-            .find(|player| player.id == carrier.player_id)
+            .find(|player| player.id == carrier.player_id && !player.sent_off)
             .map(|player| player.position)
         else {
             return false;
         };
-        let Some(tackler_position) = self
-            .home
+        let standing_reach_squared = STANDING_TACKLE_REACH * STANDING_TACKLE_REACH;
+        let Some(tackler_id) = self
+            .away
+            .iter()
+            .filter(|player| player.id != 0 && !player.sent_off)
+            .filter_map(|player| {
+                let distance_squared = carrier_position.distance_squared(player.position);
+                (distance_squared <= standing_reach_squared)
+                    .then_some((distance_squared, player.id))
+            })
+            .min_by(|(distance_a, id_a), (distance_b, id_b)| {
+                distance_a
+                    .total_cmp(distance_b)
+                    .then_with(|| id_a.cmp(id_b))
+            })
+            .map(|(_, player_id)| player_id)
+        else {
+            return false;
+        };
+        let tackler = Possession {
+            side: Side::Away,
+            player_id: tackler_id,
+        };
+        self.resolve_tackle_attempt(tackler, carrier, false, input)
+    }
+
+    fn resolve_tackle_attempt(
+        &mut self,
+        tackler: Possession,
+        carrier: Possession,
+        slide_tackle: bool,
+        input: Input,
+    ) -> bool {
+        let carrier_team = match carrier.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        };
+        let tackler_team = match tackler.side {
+            Side::Home => &self.home,
+            Side::Away => &self.away,
+        };
+        let Some(carrier_position) = carrier_team
+            .iter()
+            .find(|player| player.id == carrier.player_id && !player.sent_off)
+            .map(|player| player.position)
+        else {
+            return false;
+        };
+        let Some(tackler_position) = tackler_team
             .iter()
             .find(|player| player.id == tackler.player_id && !player.sent_off)
             .map(|player| player.position)
@@ -59,7 +122,7 @@ impl Match {
         let player_distance = carrier_position.distance(tackler_position);
         let ball_distance = self.ball.position.distance(tackler_position);
 
-        if slide_tackle_edge && player_distance <= SLIDE_TACKLE_REACH {
+        if slide_tackle && player_distance <= SLIDE_TACKLE_REACH {
             if ball_distance <= SLIDE_BALL_REACH {
                 self.win_tackle(tackler);
                 return true;
@@ -68,7 +131,7 @@ impl Match {
             return true;
         }
 
-        if tackle_edge && player_distance <= STANDING_TACKLE_REACH {
+        if !slide_tackle && player_distance <= STANDING_TACKLE_REACH {
             if ball_distance <= STANDING_TACKLE_REACH {
                 self.win_tackle(tackler);
             } else {
