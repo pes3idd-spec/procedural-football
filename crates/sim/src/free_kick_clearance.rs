@@ -1,10 +1,9 @@
 //! Law 13 positioning for attacking players around a staged free-kick wall.
 
-use super::restarts::planar_distance_squared_to_wall;
+use super::restarts::{planar_distance_squared_to_wall, FREE_KICK_WALL_FORMATION_MAX_SPACING};
 use super::{Match, Side};
 use glam::Vec3;
 
-const WALL_FORMATION_MAX_SPACING: f32 = 1.5;
 const ATTACKER_WALL_CLEARANCE: f32 = 1.0;
 const ATTACKER_STAGING_MAX_DISTANCE: f32 = 4.0;
 const STAGING_RADIAL_STEP: f32 = 0.25;
@@ -27,7 +26,7 @@ impl Match {
             return;
         };
         let wall = [first, middle, last];
-        let maximum_spacing_squared = WALL_FORMATION_MAX_SPACING.powi(2);
+        let maximum_spacing_squared = FREE_KICK_WALL_FORMATION_MAX_SPACING.powi(2);
         if planar_distance_squared(first, middle) > maximum_spacing_squared
             || planar_distance_squared(middle, last) > maximum_spacing_squared
         {

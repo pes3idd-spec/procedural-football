@@ -7321,3 +7321,226 @@ fn planar_point_to_segment_distance(point: Vec3, start: Vec3, end: Vec3) -> f32 
     let offset = Vec3::new(point.x - closest.x, point.y - closest.y, 0.0);
     offset.length()
 }
+
+#[test]
+fn direct_free_kick_wall_encroachment_at_release_awards_opponent_indirect_free_kick() {
+    for awarded_to in [Side::Home, Side::Away] {
+        for switched_ends in [false, true] {
+            let (mut game, _taker, wall, _) =
+                pending_direct_free_kick_with_modeled_wall(2310, awarded_to, switched_ends);
+            let offence = (wall[0] + wall[1]) * 0.5;
+            let attackers = if awarded_to == Side::Home {
+                &mut game.home
+            } else {
+                &mut game.away
+            };
+            let offender = attackers
+                .iter_mut()
+                .find(|player| player.id == 6)
+                .expect("active attacker");
+            offender.position = offence;
+            offender.velocity = Vec3::ZERO;
+
+            let mut twin = game.clone();
+            let release = if awarded_to == Side::Home {
+                Input {
+                    restart_release: true,
+                    ..Input::default()
+                }
+            } else {
+                Input::default()
+            };
+            game.step(release).expect("release direct free kick");
+            twin.step(release)
+                .expect("repeat deterministic direct-free-kick release");
+
+            let restart = game.restart.expect("restart for the wall offence");
+            assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+            assert_eq!(restart.awarded_to, awarded_to.opponent());
+            assert_eq!(
+                restart.position,
+                Vec3::new(offence.x, offence.y, game.ball.radius)
+            );
+            assert_eq!(game.ball.position, restart.position);
+            assert_eq!(game.stats.indirect_free_kicks, 1);
+            assert_eq!(game.state_hash(), twin.state_hash());
+        }
+    }
+}
+
+#[test]
+fn direct_free_kick_wall_distance_uses_a_strict_one_meter_boundary() {
+    for distance in [1.0, 0.999] {
+        let (mut game, taker, wall, _) =
+            pending_direct_free_kick_with_modeled_wall(2311, Side::Home, false);
+        let segment = wall[1] - wall[0];
+        let normal = Vec3::new(-segment.y, segment.x, 0.0).normalize();
+        let midpoint = (wall[0] + wall[1]) * 0.5;
+        let attacker_position = midpoint + normal * distance;
+        assert!((planar_distance_to_wall(attacker_position, wall) - distance).abs() < 1.0e-4);
+        game.home
+            .iter_mut()
+            .find(|player| player.id == 6)
+            .expect("active attacker")
+            .position = attacker_position;
+
+        game.step(Input {
+            restart_release: true,
+            ..Input::default()
+        })
+        .expect("release at wall-distance boundary");
+        if distance < 1.0 {
+            assert_eq!(
+                game.restart.expect("inside one meter").kind,
+                RestartKind::IndirectFreeKick
+            );
+        } else {
+            assert!(game.restart.is_none(), "exactly one meter is legal");
+            assert_eq!(game.direct_free_kick_own_goal_restriction, Some(taker));
+        }
+    }
+}
+
+#[test]
+fn direct_free_kick_wall_violation_position_is_clamped_to_the_pitch() {
+    let restart_position = Vec3::new(43.35, 0.0, 0.0);
+    let (mut game, _, wall, _) =
+        pending_direct_free_kick_at_position(2313, Side::Home, false, restart_position);
+    let offence = Vec3::new(game.settings.field_length * 0.5 + 0.4, wall[1].y, 0.0);
+    assert!(planar_distance_to_wall(offence, wall) < 1.0);
+    game.home
+        .iter_mut()
+        .find(|player| player.id == 6)
+        .expect("active attacker")
+        .position = offence;
+
+    game.step(Input {
+        restart_release: true,
+        ..Input::default()
+    })
+    .expect("release direct free kick with boundary encroachment");
+    let restart = game.restart.expect("indirect free kick");
+    assert_eq!(restart.kind, RestartKind::IndirectFreeKick);
+    assert_eq!(
+        restart.position,
+        Vec3::new(
+            game.settings.field_length * 0.5,
+            wall[1].y,
+            game.ball.radius
+        )
+    );
+}
+
+#[test]
+fn direct_free_kick_wall_check_ignores_incomplete_walls_and_indirect_kicks() {
+    for kind in [RestartKind::DirectFreeKick, RestartKind::IndirectFreeKick] {
+        let (mut game, taker, wall, _) =
+            pending_direct_free_kick_with_modeled_wall(2312, Side::Home, false);
+        game.home
+            .iter_mut()
+            .find(|player| player.id == 6)
+            .expect("active attacker")
+            .position = (wall[0] + wall[1]) * 0.5;
+        if kind == RestartKind::DirectFreeKick {
+            game.away
+                .iter_mut()
+                .find(|player| player.id == 3)
+                .expect("third wall player")
+                .sent_off = true;
+        } else {
+            game.pending_restart.as_mut().expect("pending restart").kind = kind;
+        }
+
+        game.step(Input {
+            restart_release: true,
+            ..Input::default()
+        })
+        .expect("release without a complete direct-free-kick wall offence");
+        assert!(game.restart.is_none());
+        assert!(game.ball.velocity.length_squared() > 0.0);
+        assert_eq!(game.stats.indirect_free_kicks, 0);
+        if kind == RestartKind::DirectFreeKick {
+            assert_eq!(game.direct_free_kick_own_goal_restriction, Some(taker));
+        } else {
+            assert_eq!(game.indirect_free_kick_goal_restriction, Some(taker));
+        }
+    }
+}
+
+fn pending_direct_free_kick_with_modeled_wall(
+    seed: u64,
+    awarded_to: Side,
+    switched_ends: bool,
+) -> (Match, Possession, [Vec3; 3], Vec3) {
+    let restart_position = Vec3::new(-6.0, 4.0, 0.0);
+    pending_direct_free_kick_at_position(seed, awarded_to, switched_ends, restart_position)
+}
+
+fn pending_direct_free_kick_at_position(
+    seed: u64,
+    awarded_to: Side,
+    switched_ends: bool,
+    restart_position: Vec3,
+) -> (Match, Possession, [Vec3; 3], Vec3) {
+    let mut game = live_match(seed, quick()).expect("valid settings");
+    let restart_position = Vec3::new(restart_position.x, restart_position.y, game.ball.radius);
+    game.switched_ends = switched_ends;
+    let attack_sign = game.attacking_sign(awarded_to);
+    let taker = Possession {
+        side: awarded_to,
+        player_id: 9,
+    };
+    let attackers = if awarded_to == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    for player in attackers.iter_mut() {
+        player.position = Vec3::new(
+            restart_position.x - attack_sign * 4.0,
+            restart_position.y + 5.0,
+            0.0,
+        );
+        player.velocity = Vec3::ZERO;
+    }
+    let taker_team = if taker.side == Side::Home {
+        &mut game.home
+    } else {
+        &mut game.away
+    };
+    if let Some(player) = taker_team
+        .iter_mut()
+        .find(|player| player.id == taker.player_id)
+    {
+        player.position = Vec3::new(
+            restart_position.x - attack_sign * 0.58,
+            restart_position.y,
+            0.0,
+        );
+    }
+    let defenders = if awarded_to == Side::Home {
+        &mut game.away
+    } else {
+        &mut game.home
+    };
+    for player in defenders.iter_mut() {
+        player.position = Vec3::new(
+            restart_position.x - attack_sign * 5.0,
+            restart_position.y + 8.0,
+            0.0,
+        );
+        player.velocity = Vec3::ZERO;
+    }
+    game.stage_direct_free_kick_wall(awarded_to, restart_position);
+    let wall = staged_direct_free_kick_wall(&game, awarded_to);
+    game.pending_restart = Some(RestartState {
+        kind: RestartKind::DirectFreeKick,
+        awarded_to,
+        position: restart_position,
+        ticks_remaining: 0,
+    });
+    game.possession = Some(taker);
+    game.last_touch = Some(taker);
+    game.restart_release_latched = false;
+    (game, taker, wall, restart_position)
+}

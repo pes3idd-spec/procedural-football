@@ -8,6 +8,7 @@ use glam::Vec3;
 
 const FREE_KICK_WALL_DISTANCE: f32 = 9.15;
 const FREE_KICK_WALL_SPACING: f32 = 1.1;
+pub(super) const FREE_KICK_WALL_FORMATION_MAX_SPACING: f32 = 1.5;
 const FREE_KICK_STAGING_RADIAL_STEP: f32 = 0.25;
 const FREE_KICK_STAGING_DIRECTION_COUNT: usize = 32;
 const FREE_KICK_STAGING_MAX_DISTANCE: f32 = 32.0;
@@ -305,6 +306,51 @@ impl Match {
         }
     }
 
+    fn direct_free_kick_wall_offence_position(&self, awarded_to: Side) -> Option<Vec3> {
+        let (attackers, defenders) = if awarded_to == Side::Home {
+            (&self.home, &self.away)
+        } else {
+            (&self.away, &self.home)
+        };
+        let wall_positions = [1, 2, 3].map(|player_id| {
+            defenders
+                .iter()
+                .find(|player| player.id == player_id && !player.sent_off)
+                .map(|player| player.position)
+        });
+        let [Some(first), Some(middle), Some(last)] = wall_positions else {
+            return None;
+        };
+        let wall = [first, middle, last];
+        let maximum_spacing_squared = FREE_KICK_WALL_FORMATION_MAX_SPACING.powi(2);
+        if planar_distance_squared(first, middle) > maximum_spacing_squared
+            || planar_distance_squared(middle, last) > maximum_spacing_squared
+        {
+            return None;
+        }
+
+        let minimum_distance_squared = 1.0_f32.powi(2) - 1.0e-4;
+        let offender = attackers
+            .iter()
+            .filter(|player| !player.sent_off)
+            .find(|player| {
+                planar_distance_squared_to_wall(player.position, wall) < minimum_distance_squared
+            })?;
+        let field_half_length = self.settings.field_length * 0.5;
+        let field_half_width = self.settings.field_width * 0.5;
+        Some(Vec3::new(
+            offender
+                .position
+                .x
+                .clamp(-field_half_length, field_half_length),
+            offender
+                .position
+                .y
+                .clamp(-field_half_width, field_half_width),
+            self.ball.radius,
+        ))
+    }
+
     pub(super) fn release_pending_restart(&mut self, restart: RestartState, input: Input) {
         let Some(owner) = self
             .possession
@@ -324,6 +370,19 @@ impl Match {
         else {
             return;
         };
+
+        if restart.kind == RestartKind::DirectFreeKick {
+            if let Some(position) = self.direct_free_kick_wall_offence_position(restart.awarded_to)
+            {
+                self.start_dead_ball_restart(
+                    RestartKind::IndirectFreeKick,
+                    restart.awarded_to.opponent(),
+                    position,
+                    input,
+                );
+                return;
+            }
+        }
 
         if restart.kind == RestartKind::ThrowIn {
             let field_y = self.settings.field_width * 0.5;
